@@ -1,0 +1,23 @@
+#!/bin/sh
+# bioauth pre-commit hook: structural privacy checks.
+# Enable once per clone:  git config core.hooksPath .githooks
+# Content rules (no usernames, hostnames, serials, device paths) live in AGENTS.md.
+fail=0
+
+# 1. local-docs/ must stay ignored.
+if ! grep -qxE '/?local-docs/?' .gitignore 2>/dev/null; then
+    echo "pre-commit: '.gitignore' must contain a 'local-docs/' line." >&2
+    fail=1
+fi
+
+# 2. Nothing under local-docs/ may be committed (catches 'git add -f').
+staged=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^local-docs/' || true)
+if [ -n "$staged" ]; then
+    echo "pre-commit: files under local-docs/ are staged; unstage them:" >&2
+    echo "$staged" | sed 's/^/  /' >&2
+    echo "  git restore --staged local-docs/" >&2
+    fail=1
+fi
+
+[ "$fail" -eq 0 ] || { echo "pre-commit: commit blocked (see AGENTS.md)." >&2; exit 1; }
+exit 0

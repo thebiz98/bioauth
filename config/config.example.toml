@@ -1,0 +1,53 @@
+# bioauth example configuration.
+# Install as /etc/bioauth/config.toml (root:root, 0644), or generate it with:
+#   sudo bioauth doctor --write-config
+# Replace every <placeholder> with values for your machine.
+
+[general]
+timeout_seconds = 4.0          # total time budget per authentication attempt
+no_face_abort_seconds = 2.0    # give up early if no face is seen at all
+log_level = "info"
+
+[policy]
+mode = "any"                   # any = first successful modality wins; all = every enabled modality must match
+skip_remote = true             # never run for remote (SSH) sessions
+allow_root = false
+
+[policy.services]              # PAM service -> rule. Services not listed are disabled.
+gdm-password = "lockscreen_only"   # only when the user already has a session (unlock, not first login)
+# sudo     = "allow"
+# polkit-1 = "allow"
+# sddm     = "lockscreen_only"     # KDE
+# lightdm  = "lockscreen_only"
+
+[face]
+enabled = true
+match_threshold = 0.40         # cosine similarity; higher = stricter
+consecutive_matches = 2        # matching frames in a row required
+min_brightness = 40            # skip frames darker than this (0-255 mean)
+
+[face.camera]
+type = "opencv"
+# Ordered list; the first device that opens is used. Prefer stable /dev/v4l/by-id paths.
+devices = ["/dev/v4l/by-id/<your-camera>-video-index0"]
+width = 640
+height = 480
+warmup_frames = 5
+open_timeout = 1.5
+
+[face.detector]
+type = "yunet"
+model = "/opt/bioauth/models/face_detection_yunet_2023mar.onnx"
+min_score = 0.8
+
+[face.embedder]
+type = "sface"
+model = "/opt/bioauth/models/face_recognition_sface_2021dec.onnx"
+
+[face.store]
+type = "file"
+root = "/var/lib/bioauth"
+
+[fingerprint]
+enabled = false                # set true if `fprintd-list <user>` shows a device with enrolled fingers
+type = "fprintd"

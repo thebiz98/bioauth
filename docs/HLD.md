@@ -1,0 +1,107 @@
+# bioauth — High-Level Design
+
+## 1. Goal
+
+Unlock a Linux desktop with a webcam (face) and/or a fingerprint reader, through the standard PAM stack.
+The project is a reusable scaffold: clone it, describe your hardware in one config file, enroll and enable.
+The core never depends on specific hardware.
+
+### Non-goals
+- Writing fingerprint sensor drivers. We rely on fprintd/libfprint.
+- Strong anti-spoofing on RGB cameras. RGB face unlock can be fooled by a photo and is a **convenience** feature.
+- Replacing the password. The password always remains a working fallback.
+
+## 2. Key decisions
+
+| Topic | Decision | Why |
+|---|---|---|
+| Language | Python ≥ 3.11 | Mature OpenCV bindings, `tomllib` in the stdlib, easy for contributors to extend |
+| PAM integration | `pam_exec.so` runs `bioauth-pam` per attempt | No C module, no daemon, nothing listening; same code path runnable from a terminal |
+| Daemon | Not in v1 | Camera warm-up dominates latency and the camera can't stay open (privacy/LED). The core is entry-point-agnostic, so a daemon can be added later |
+| Face models | OpenCV YuNet (detector, MIT) + SFace (embedder, Apache-2.0), ONNX | No dlib build, permissive licenses, ~100 ms load |
+| Fingerprint | fprintd over D-Bus | fprintd already abstracts sensor hardware; no extra driver layer |
+| Default scope | Lock screen only | Biometric login doesn't unlock GNOME Keyring/KWallet, and RGB face is spoofable. sudo/polkit are opt-in |
+
+## 3. Components
+
+```
+ PAM stack (/etc/pam.d/<service>)
+   auth [success=done default=ignore] pam_exec.so quiet <prefix>/venv/bin/bioauth-pam
+   ... normal password modules (unchanged fallback)
+            │ exec as root; env PAM_USER, PAM_SERVICE, PAM_TYPE, PAM_RHOST, PAM_TTY
+            ▼
+ Entry points:  bioauth-pam  |  bioauth (CLI)          thin: parse → core → exit code
+            ▼
+ Core (no hardware, no PAM knowledge)
+   Config → Registry → build_modalities()
+   PolicyGate   (service rule, remote session, session state, root user)
+   Orchestrator (parallel modalities, first-wins / all, deadline, cancel)
+            ▼
+ Modalities (Modality interface)
+   FaceModality ── FrameSource   ◄ OpenCVCamera | ReplaySource | <yours>
+                ── FaceDetector  ◄ YuNetDetector | <yours>
+                ── FaceEmbedder  ◄ SFaceEmbedder | <yours>
+                ── TemplateStore ◄ FileTemplateStore | <yours>
+   FprintdModality ── D-Bus → fprintd → libfprint → sensor
+   <your Modality> (e.g. vendor SDK) via "module:Class"
+```
+
+**Where the interfaces are:** interfaces exist only where implementations really differ between users: camera,
+detector, embedder, template storage and modality. Everything else is concrete code.
+
+## 4. Authentication flow
+
+1. An application (lock screen, sudo, …) runs its PAM stack. `pam_exec` launches `bioauth-pam` as root.
+2. **PolicyGate** decides whether to try at all. Any "no" → exit 1 immediately → password prompt.
+   - The service has a rule in config (absent = disabled).
+   - Not a remote session (`PAM_RHOST` empty) when `skip_remote = true`.
+   - The user is not root, unless `allow_root = true`.
+   - Rule `lockscreen_only`: the user **already has a logind session**. This tells unlock apart from first login on
+     display managers that use one PAM service for both (e.g. GDM's `gdm-password`).
+3. **Orchestrator** runs the available modalities in parallel under one deadline (default 4 s).
+   `mode = "any"`: the first match wins and the others are cancelled. `mode = "all"`: every modality must match (2FA).
+4. Exit 0 → `success=done` → authenticated. Every other outcome (no match, timeout, missing camera, crash) exits
+   non-zero → `default=ignore` → the normal password prompt. **bioauth can never block password authentication.**
+
+## 5. Enrollment
+
+- `sudo bioauth enroll face [--user <user>] [--add]` captures several quality-checked frames and stores **face
+  embeddings only (no images)**, tagged with the embedder's `model_id`. Changing the model forces re-enrollment.
+- `bioauth enroll finger` hands off to `fprintd-enroll`. fprintd owns fingerprint templates.
+
+## 6. Onboarding (using the scaffold on your machine)
+
+1. `sudo ./scripts/install.sh`: creates a root-owned venv under `/opt/bioauth` and fetches the models (pinned SHA-256).
+2. `sudo bioauth doctor --write-config`: detects cameras (`/dev/v4l/by-id`), fprintd devices, PAM services and the
+   desktop/display manager, then writes `/etc/bioauth/config.toml`.
+3. `sudo bioauth enroll face`, then `sudo bioauth test`.
+4. Dry run with `pamtester` against a throwaway PAM service.
+5. `sudo bioauth pam enable <service>` (e.g. `gdm-password`). Reversible with `pam disable`.
+6. Unusual hardware: implement the relevant interface and reference it as `type = "yourpkg.module:YourClass"`.
+
+## 7. Security model
+
+- **Root-owned code only.** The venv, code and models live in `/opt/bioauth` (root, 0755). Never install into a user venv or
+  `~/.local`: root importing user-writable code is a privilege escalation.
+- Config: `/etc/bioauth/config.toml` (root, 0644). Templates: `/var/lib/bioauth/<user>/` (dir 0700, files 0600),
+  loaded without pickle. Files not owned by root, or writable by group/others, are refused.
+- **Fail open to password only.** All exceptions become "not authenticated". A hard `alarm()` backstop bounds runtime.
+- Remote sessions are skipped. Root is refused by default. Services are allow-listed.
+- Logs go to syslog/journal: decision, modality, score, duration. Never embeddings or images.
+- RGB face unlock is spoofable by a photo, and the README says so prominently. Mitigations: lock-screen-only default,
+  consecutive-frame matching, IR cameras through the same `FrameSource` interface, and a future liveness hook.
+
+## 8. Known limitations
+
+- If face recognition fails, the password prompt appears only after bioauth gives up. Keep `timeout_seconds` short.
+  `no_face_abort_seconds` stops early when no face is in view.
+- If another application is using the camera, bioauth reports *unavailable* quickly and falls back to the password.
+- SELinux/AppArmor policies may block camera access from `pam_exec` on some distributions.
+- `lockscreen_only` requires systemd-logind.
+- If the display manager runs its own fingerprint conversation (`pam_fprintd`), the device may be busy. Disable
+  `pam_fprintd` for services where bioauth handles fingerprint.
+- Biometric authentication doesn't unlock GNOME Keyring/KWallet, which need the password.
+
+## 9. Future work
+
+Liveness hook (blink/motion challenge), optional daemon entry point, distro packages (.deb/AUR), more adapters.
