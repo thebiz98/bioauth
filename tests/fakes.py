@@ -1,0 +1,156 @@
+"""Test doubles for the bioauth interfaces. No hardware, no models, no root needed."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Sequence
+
+import numpy as np
+
+from bioauth.core.errors import DeviceUnavailable
+from bioauth.core.types import (
+    AuthRequest,
+    AuthResult,
+    Embedding,
+    FaceBox,
+    FaceTemplateSet,
+    Frame,
+    Outcome,
+)
+
+
+def make_frame(value: int = 128, h: int = 48, w: int = 64) -> Frame:
+    """A uniform BGR uint8 frame; `value` is its brightness."""
+    return np.full((h, w, 3), value, dtype=np.uint8)
+
+
+def make_box(x: int = 10, y: int = 10, w: int = 20, h: int = 20, score: float = 0.99) -> FaceBox:
+    return FaceBox(x, y, w, h, score, np.zeros((5, 2), dtype=np.float32))
+
+
+class FakeCamera:
+    """FrameSource yielding a scripted list of frames (None = transient miss).
+
+    After the script is exhausted `read()` returns `repeat_last` (the last item) or None.
+    Records `open_calls`, `close_calls` and `read_calls`; `fail_open=True` raises DeviceUnavailable.
+    """
+
+    def __init__(
+        self, frames: Sequence[Frame | None] = (), fail_open: bool = False, repeat_last: bool = False
+    ):
+        self.frames = list(frames)
+        self.fail_open = fail_open
+        self.repeat_last = repeat_last
+        self.open_calls = 0
+        self.close_calls = 0
+        self.read_calls = 0
+        self.is_open = False
+
+    def open(self) -> None:
+        self.open_calls += 1
+        if self.fail_open:
+            raise DeviceUnavailable("fake camera unavailable")
+        self.is_open = True
+
+    def read(self) -> Frame | None:
+        self.read_calls += 1
+        if self.read_calls <= len(self.frames):
+            return self.frames[self.read_calls - 1]
+        if self.repeat_last and self.frames:
+            return self.frames[-1]
+        return None
+
+    def close(self) -> None:
+        self.close_calls += 1
+        self.is_open = False
+
+
+class FakeDetector:
+    """FaceDetector returning one scripted face list per call; empty list once exhausted
+    (or the last list again if `repeat_last`)."""
+
+    def __init__(self, results: Sequence[list[FaceBox]] = (), repeat_last: bool = False):
+        self.results = list(results)
+        self.repeat_last = repeat_last
+        self.calls = 0
+
+    def detect(self, frame: Frame) -> list[FaceBox]:
+        self.calls += 1
+        if self.calls <= len(self.results):
+            return list(self.results[self.calls - 1])
+        if self.repeat_last and self.results:
+            return list(self.results[-1])
+        return []
+
+
+class FakeEmbedder:
+    """FaceEmbedder returning scripted vectors (L2-normalised on the way out).
+
+    Past the end of the script the last vector is repeated."""
+
+    def __init__(self, vectors: Sequence[Sequence[float]] = ((1.0, 0.0),), model_id: str = "fake-model"):
+        self.vectors = [np.asarray(v, dtype=np.float32) for v in vectors]
+        self.model_id = model_id
+        self.calls = 0
+
+    def embed(self, frame: Frame, face: FaceBox) -> Embedding:
+        v = self.vectors[min(self.calls, len(self.vectors) - 1)]
+        self.calls += 1
+        n = float(np.linalg.norm(v))
+        return Embedding(v / n if n else v, self.model_id)
+
+
+class FakeModality:
+    """Modality with a fixed `result`. If `delay` > 0 it sleeps in small steps, returning
+    CANCELLED when `cancel` is set or TIMEOUT when `req.deadline` passes. Records `calls`."""
+
+    def __init__(
+        self,
+        name: str = "fake",
+        available: bool = True,
+        enrolled: bool = True,
+        result: Outcome | AuthResult = Outcome.MATCH,
+        delay: float = 0.0,
+    ):
+        self.name = name
+        self.available = available
+        self.enrolled = enrolled
+        self.result = result
+        self.delay = delay
+        self.calls: list[AuthRequest] = []
+
+    def is_available(self) -> bool:
+        return self.available
+
+    def is_enrolled(self, user: str) -> bool:
+        return self.enrolled
+
+    def authenticate(self, req: AuthRequest, cancel: threading.Event) -> AuthResult:
+        self.calls.append(req)
+        end = time.monotonic() + self.delay
+        while time.monotonic() < end:
+            if cancel.is_set():
+                return AuthResult(self.name, Outcome.CANCELLED)
+            if time.monotonic() >= req.deadline:
+                return AuthResult(self.name, Outcome.TIMEOUT)
+            time.sleep(0.005)
+        if isinstance(self.result, AuthResult):
+            return self.result
+        return AuthResult(self.name, self.result, score=1.0 if self.result is Outcome.MATCH else None)
+
+
+class MemoryStore:
+    """Dict-backed TemplateStore."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, FaceTemplateSet] = {}
+
+    def load(self, user: str) -> FaceTemplateSet | None:
+        return self.data.get(user)
+
+    def save(self, tpl: FaceTemplateSet) -> None:
+        self.data[tpl.user] = tpl
+
+    def delete(self, user: str) -> None:
+        self.data.pop(user, None)

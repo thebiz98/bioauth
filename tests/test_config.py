@@ -1,0 +1,112 @@
+import copy
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from bioauth.core.config import Config, check_root_owned, load_config, parse_config
+from bioauth.core.errors import ConfigError
+
+EXAMPLE = Path(__file__).resolve().parent.parent / "config" / "config.example.toml"
+
+
+def test_example_config_parses():
+    cfg = load_config(EXAMPLE)
+    assert cfg.general.timeout_seconds == 4.0
+    assert cfg.policy.services == {"gdm-password": "lockscreen_only"}
+    assert cfg.face.camera.type == "opencv"
+    assert "type" not in cfg.face.camera.options
+    assert cfg.face.camera.options["width"] == 640
+    assert cfg.face.store.options == {"root": "/var/lib/bioauth"}
+    assert cfg.fingerprint.enabled is False and cfg.fingerprint.component.type == "fprintd"
+
+
+def test_defaults_match_example():
+    ex = load_config(EXAMPLE)
+    d = parse_config({})
+    assert d.general == ex.general
+    assert d.policy.mode == ex.policy.mode and d.policy.skip_remote == ex.policy.skip_remote
+    assert d.face.match_threshold == ex.face.match_threshold
+    assert d.face.detector == ex.face.detector
+    assert isinstance(d, Config)
+
+
+def test_unknown_keys():
+    for data in (
+        {"bogus": {}},
+        {"general": {"bogus": 1}},
+        {"policy": {"bogus": 1}},
+        {"face": {"bogus": 1}},
+    ):
+        with pytest.raises(ConfigError):
+            parse_config(data)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"general": {"timeout_seconds": 0}},
+        {"general": {"timeout_seconds": 31}},
+        {"general": {"timeout_seconds": "4"}},
+        {"general": {"timeout_seconds": 4, "no_face_abort_seconds": 0}},
+        {"general": {"timeout_seconds": 4, "no_face_abort_seconds": 5}},
+        {"general": {"log_level": "loud"}},
+        {"face": {"match_threshold": 1.5}},
+        {"face": {"match_threshold": -1.5}},
+        {"face": {"match_threshold": 0}},
+        {"face": {"match_threshold": -0.2}},
+        {"face": {"consecutive_matches": 0}},
+        {"face": {"consecutive_matches": 21}},
+        {"face": {"consecutive_matches": 2.5}},
+        {"face": {"min_brightness": -1}},
+        {"face": {"min_brightness": 256}},
+        {"face": {"enabled": "yes"}},
+        {"face": {"camera": {"devices": []}}},
+        {"policy": {"mode": "either"}},
+        {"policy": {"services": {"sudo": "maybe"}}},
+        {"policy": {"skip_remote": 1}},
+    ],
+)
+def test_invalid_values(data):
+    with pytest.raises(ConfigError):
+        parse_config(copy.deepcopy(data))
+
+
+def test_boundaries_ok():
+    parse_config({"general": {"timeout_seconds": 30, "no_face_abort_seconds": 30}})
+    parse_config({"face": {"consecutive_matches": 20, "min_brightness": 0, "match_threshold": 0.99}})
+
+
+def test_missing_file(tmp_path):
+    with pytest.raises(ConfigError):
+        load_config(tmp_path / "nope.toml")
+
+
+def test_invalid_toml(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("[general\n")
+    with pytest.raises(ConfigError):
+        load_config(p)
+
+
+def _st(uid=0, mode=0o644):
+    return os.stat_result((stat.S_IFREG | mode, 0, 0, 1, uid, 0, 0, 0, 0, 0))
+
+
+def test_root_owned_ok():
+    check_root_owned("c", _st())
+
+
+@pytest.mark.parametrize("st", [_st(uid=1000), _st(mode=0o664), _st(mode=0o646), _st(uid=1000, mode=0o666)])
+def test_root_owned_rejected(st):
+    with pytest.raises(ConfigError):
+        check_root_owned("c", st)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="test file would be root owned")
+def test_load_requires_root_owned(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("")
+    with pytest.raises(ConfigError):
+        load_config(p, require_root_owned=True)
