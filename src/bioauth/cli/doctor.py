@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import os
+import shutil
 import stat
 import sys
 from collections.abc import Callable
@@ -140,6 +141,28 @@ def _has_module(name: str) -> bool:
         return False
 
 
+def report_tools(out: Callable[[str], None], which: Callable[[str], str | None] = shutil.which) -> None:
+    """Report system tools the installer and bioauth rely on."""
+
+    def found(*names: str) -> bool:
+        return any(which(n) for n in names)
+
+    out("tools:")
+    ok = sys.version_info >= (3, 11)
+    out(f"  python >= 3.11: {'OK' if ok else 'TOO OLD'}")
+    out(f"  venv module: {'OK' if _has_module('venv') and _has_module('ensurepip') else 'MISSING'}")
+    rows = (
+        ("curl or wget", ("curl", "wget"), "required for the first install", "MISSING"),
+        ("sha256sum", ("sha256sum",), "required", "MISSING"),
+        ("loginctl", ("loginctl",), "required", "MISSING"),
+        ("pamtester", ("pamtester",), "recommended for PAM dry runs", "missing"),
+        ("v4l2-ctl", ("v4l2-ctl",), "optional", "not found"),
+        ("fprintd", ("fprintd-verify", "fprintd-list"), "optional, for fingerprint", "not found"),
+    )
+    for label, names, note, bad in rows:
+        out(f"  {label}: {'OK' if found(*names) else bad} ({note})")
+
+
 def _mode_str(st: os.stat_result) -> str:
     return f"{stat.S_IMODE(st.st_mode):04o} uid={st.st_uid}"
 
@@ -156,6 +179,7 @@ def run_doctor(
     sums_path: str | Path | None = None,
     geteuid: Callable[[], int] = os.geteuid,
     chown: Callable[[str | Path, int, int], None] | None = None,
+    which: Callable[[str], str | None] = shutil.which,
     out: Callable[[str], None] = print,
 ) -> int:
     """Print a report; return 0, or 1 if --write-config failed."""
@@ -164,6 +188,8 @@ def run_doctor(
     py = ".".join(map(str, sys.version_info[:3]))
     out(f"python: {py}")
     out(f"opencv: {cv2.__version__}")
+
+    report_tools(out, which)
 
     cams = find_cameras(by_id_dir)
     out(f"cameras under {by_id_dir}: {len(cams)}")

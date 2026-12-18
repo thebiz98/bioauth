@@ -27,9 +27,27 @@ your hardware, enroll, and enable it for the PAM services you choose.
 
 ## Requirements
 
-- Linux with PAM and systemd-logind. Python ≥ 3.11.
+- Linux with PAM and systemd-logind.
 - A V4L2 webcam (an IR camera works better) and/or a libfprint-supported fingerprint reader
   (check `fprintd-list <user>`).
+
+Installed automatically into the venv by `install.sh` (from `pyproject.toml`): `numpy`, `opencv-python-headless`,
+and `jeepney` with `--with-fingerprint`.
+
+System packages you install yourself (the installer never runs apt or dnf; it checks for them and lists what is missing):
+Python ≥ 3.11 with the venv module, `curl` or `wget`, `sha256sum` (coreutils), `loginctl` (systemd), and `pamtester`
+(recommended, for dry runs). `v4l-utils` and `fprintd` are optional (`fprintd` is required for `--with-fingerprint`).
+
+```bash
+# Debian / Ubuntu
+sudo apt install python3 python3-venv curl coreutils pamtester     # optional: v4l-utils fprintd
+# Fedora
+sudo dnf install python3 curl coreutils pamtester                  # optional: v4l-utils fprintd
+# Arch (pamtester is in the AUR)
+sudo pacman -S python curl coreutils                               # optional: v4l-utils fprintd
+```
+
+The first install also needs internet access to PyPI and GitHub (models), and about 300 MB of disk in `/opt/bioauth`.
 
 ## Quick start
 
