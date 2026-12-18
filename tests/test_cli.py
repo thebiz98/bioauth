@@ -1,0 +1,88 @@
+import pytest
+
+from bioauth.cli import main as cli
+from bioauth.core.errors import TemplateError
+
+
+def test_parser_wiring():
+    p = cli.build_parser()
+    a = p.parse_args(["enroll", "face", "--user", "bob", "--add"])
+    assert (a.cmd, a.what, a.user, a.add) == ("enroll", "face", "bob", True)
+    assert p.parse_args(["enroll", "finger"]).what == "finger"
+    assert p.parse_args(["remove", "face"]).what == "face"
+    a = p.parse_args(["test", "--user", "bob", "--service", "sudo"])
+    assert (a.user, a.service) == ("bob", "sudo")
+    a = p.parse_args(["doctor", "--write-config", "--force"])
+    assert a.write_config and a.force
+    a = p.parse_args(["pam", "status", "--all"])
+    assert (a.action, a.all_services) == ("status", True)
+    assert p.parse_args(["pam", "enable", "sddm"]).service == "sddm"
+    with pytest.raises(SystemExit):
+        p.parse_args([])
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["list"],
+        ["enroll", "face"],
+        ["enroll", "finger"],
+        ["remove", "face"],
+        ["test"],
+        ["pam", "enable", "sddm"],
+        ["pam", "disable", "--all"],
+    ],
+)
+def test_non_root_refused(argv, capsys):
+    assert cli.main(argv, env={}, geteuid=lambda: 1000) == 1
+    assert "root" in capsys.readouterr().err
+
+
+def test_doctor_does_not_need_root():
+    calls = []
+    rc = cli.main(
+        ["doctor", "--write-config"],
+        env={},
+        geteuid=lambda: 1000,
+        doctor_fn=lambda w, **kw: calls.append((w, kw)) or 0,
+    )
+    assert rc == 0 and calls == [(True, {"force": False})]
+
+
+def test_default_user():
+    assert cli.default_user({"SUDO_USER": "carol"}, lambda: "root") == "carol"
+    assert cli.default_user({}, lambda: "dave") == "dave"
+
+
+def test_bioauth_error_exit_2(capsys, tmp_path):
+    cfg = tmp_path / "missing.toml"
+    rc = cli.main(["--config", str(cfg), "list"], env={}, geteuid=lambda: 0)
+    assert rc == 2
+    assert "error:" in capsys.readouterr().err
+
+
+def test_invalid_user_exit_2(capsys, tmp_path):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text("")
+    rc = cli.main(["--config", str(cfg), "remove", "face", "--user", "../x"], env={}, geteuid=lambda: 0)
+    assert rc == 2
+
+
+def test_remove_uses_sudo_user(tmp_path, capsys):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(f'[face.store]\ntype = "file"\nroot = "{tmp_path}/store"\n')
+    rc = cli.main(["--config", str(cfg), "remove", "face"], env={"SUDO_USER": "carol"}, geteuid=lambda: 0)
+    assert rc == 0
+    assert "carol" in capsys.readouterr().out
+
+
+def test_env_config_override_cli(tmp_path):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(f'[face.store]\ntype = "file"\nroot = "{tmp_path}/store"\n')
+    rc = cli.main(["list"], env={"BIOAUTH_CONFIG": str(cfg)}, geteuid=lambda: 0)
+    assert rc == 0
+
+
+def test_validate_user_used():
+    with pytest.raises(TemplateError):
+        cli.validate_user("Bad Name")
