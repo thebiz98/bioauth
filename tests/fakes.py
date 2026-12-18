@@ -154,3 +154,24 @@ class MemoryStore:
 
     def delete(self, user: str) -> None:
         self.data.pop(user, None)
+
+
+class FakeClock:
+    """Manual monotonic clock; `tick` seconds pass on every call to `__call__`; `sleep` advances too."""
+
+    def __init__(self, start: float = 0.0, tick: float = 0.01):
+        self.now = start
+        self.tick = tick
+
+    def __call__(self) -> float:
+        self.now += self.tick
+        return self.now
+
+    def sleep(self, s: float) -> None:
+        self.now += s
+
+
+def make_noise_frame(h: int = 48, w: int = 64, seed: int = 0) -> Frame:
+    """A textured (sharp) BGR frame with mean brightness near 128."""
+    rng = np.random.default_rng(seed)
+    return rng.integers(60, 196, size=(h, w, 3), dtype=np.uint8)
