@@ -60,6 +60,13 @@ def test_model_checksums(env):
     assert "sface_2021dec.onnx: CHECKSUM MISMATCH" in text
 
 
+def test_default_sums_prefers_installed_copy(tmp_path):
+    inst = tmp_path / "models.sha256"
+    assert doctor._default_sums_path(inst) != inst  # absent: falls back to repo copy or None
+    inst.write_text("x")
+    assert doctor._default_sums_path(inst) == inst
+
+
 def test_write_config_needs_root(env):
     rc, text = run(env, write_config=True, geteuid=lambda: 1000)
     assert rc == 1 and "requires root" in text

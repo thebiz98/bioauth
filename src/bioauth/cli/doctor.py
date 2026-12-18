@@ -117,9 +117,16 @@ def _read_sums(path: Path | None) -> dict[str, str]:
     return sums
 
 
-def _default_sums_path() -> Path | None:
-    p = Path(__file__).resolve().parents[3] / "models" / "models.sha256"
-    return p if p.is_file() else None
+INSTALLED_SUMS = "/opt/bioauth/models/models.sha256"
+
+
+def _default_sums_path(installed: str | Path = INSTALLED_SUMS) -> Path | None:
+    """Reference checksums: the installed copy first, then the repo checkout."""
+    repo = Path(__file__).resolve().parents[3] / "models" / "models.sha256"
+    for p in (Path(installed), repo):
+        if p.is_file():
+            return p
+    return None
 
 
 def _has_module(name: str) -> bool:
