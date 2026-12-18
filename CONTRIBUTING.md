@@ -15,7 +15,8 @@ The development venv is for tests only. A real install that PAM uses must be roo
 
 Never commit information about your own machine: usernames, hostnames, home paths, device serials,
 real `/dev/v4l/by-id/...` names. Use placeholders (`<user>`, `<your-camera>`). Keep personal notes in `local-docs/`,
-which is gitignored. The pre-commit hook blocks files from `local-docs/`. Checking file contents is up to you. See
+which is gitignored. The pre-commit hook blocks files from `local-docs/`. If you list your own identifiers in
+`local-docs/denylist.txt`, the hooks also block commits whose diff or message contains them. See
 [`AGENTS.md`](AGENTS.md).
 
 ## Adding an adapter

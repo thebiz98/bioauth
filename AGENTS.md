@@ -33,7 +33,10 @@ Machine-specific values go in `local-docs/` (e.g. `local-docs/system-profile.md`
 4. The pre-commit hook is active: `git config core.hooksPath` prints `.githooks`.
    If it doesn't, run `git config core.hooksPath .githooks`. Never bypass it with `--no-verify`.
 
-The hook enforces items 1–2 automatically. Item 3 is your responsibility, because the hook does not scan content.
+The hook enforces items 1–2 automatically. For item 3, keep your own machine-specific strings (one per line) in
+`local-docs/denylist.txt`. When that file exists, the pre-commit hook blocks staged additions and file names that contain
+any of them, and the `commit-msg` hook does the same for commit messages. The scan only finds strings you listed, so
+still read the diff.
 
 ## Other conventions
 - Security-sensitive code (PAM entry, PAM file editing, template storage) needs tests. Use fakes from `tests/fakes.py`;
