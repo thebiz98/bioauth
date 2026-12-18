@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install bioauth into a root-owned prefix. Run as root: sudo ./scripts/install.sh [--with-fingerprint]
-# Env overrides (mainly for testing): PREFIX, ETC, VARLIB, BINDIR.
+# Env overrides (mainly for testing): PREFIX, ETC, VARLIB, BINDIR, BIOAUTH_MODELS_DIR, OS_RELEASE.
 set -eu
 
 PREFIX="${PREFIX:-/opt/bioauth}"
@@ -25,13 +25,58 @@ if [ "$NONROOT" != "1" ] && [ "$(id -u)" -ne 0 ]; then
     die "must run as root (sudo ./scripts/install.sh)"
 fi
 
-command -v python3 >/dev/null 2>&1 || die "python3 not found"
-python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
-    || die "python >= 3.11 is required"
-if ! python3 -c 'import venv, ensurepip' >/dev/null 2>&1; then
-    echo "python3 venv module missing. On Debian/Ubuntu: apt install python3-venv" >&2
+MODELS_SRC="${BIOAUTH_MODELS_DIR:-$ROOT/models}"
+OS_RELEASE="${OS_RELEASE:-/etc/os-release}"
+
+# Preflight: collect every missing system dependency, report once, change nothing.
+have() { command -v "$1" >/dev/null 2>&1; }
+MISSING=""
+add_missing() { MISSING="$MISSING
+  - $1"; }
+
+if ! have python3; then
+    add_missing "python3 (version 3.11 or newer)"
+else
+    python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1 \
+        || add_missing "python3 version 3.11 or newer"
+    python3 -c 'import venv, ensurepip' >/dev/null 2>&1 \
+        || add_missing "python3 venv module (with ensurepip)"
+fi
+have sha256sum || add_missing "sha256sum (coreutils)"
+have loginctl || add_missing "loginctl (systemd)"
+
+# Models already verified in the checkout need no download tool (read-only check).
+models_ok=0
+if [ -f "$MODELS_SRC/models.sha256" ] \
+    && [ -f "$MODELS_SRC/face_detection_yunet_2023mar.onnx" ] \
+    && [ -f "$MODELS_SRC/face_recognition_sface_2021dec.onnx" ] \
+    && have sha256sum \
+    && (cd "$MODELS_SRC" && sha256sum -c models.sha256 >/dev/null 2>&1); then
+    models_ok=1
+fi
+if [ "$models_ok" != "1" ] && ! have curl && ! have wget; then
+    add_missing "curl or wget (to download the models)"
+fi
+if [ "$WITH_FP" = "1" ] && ! have fprintd-verify && ! have fprintd-list; then
+    add_missing "fprintd (needed for --with-fingerprint)"
+fi
+
+if [ -n "$MISSING" ]; then
+    DISTRO="$(. "$OS_RELEASE" >/dev/null 2>&1 && echo "${ID:-} ${ID_LIKE:-}")" || DISTRO=""
+    echo "error: missing system packages:$MISSING" >&2
+    case " $DISTRO " in
+        *" debian "*|*" ubuntu "*)
+            echo "install them with: sudo apt install python3 python3-venv curl coreutils pamtester (fingerprint: fprintd)" >&2 ;;
+        *" fedora "*|*" rhel "*)
+            echo "install them with: sudo dnf install python3 curl coreutils pamtester (fingerprint: fprintd)" >&2 ;;
+        *" arch "*)
+            echo "install them with: sudo pacman -S python curl coreutils (fingerprint: fprintd); pamtester is in the AUR" >&2 ;;
+        *)
+            echo "install the packages providing: python3 (3.11+, with venv), curl or wget, coreutils, systemd (loginctl), pamtester, fprintd (optional)" >&2 ;;
+    esac
     exit 1
 fi
+have pamtester || echo "warning: pamtester not found; you will not be able to dry-run PAM (see docs/RECOVERY.md)" >&2
 
 # The prefix parent must be root-owned and not group/world-writable.
 PARENT="$(dirname "$PREFIX")"
@@ -67,17 +112,9 @@ rm -rf "$PREFIX/venv.old"
 
 # Models: reuse verified local copies if present, else download (fetch_models.sh verifies).
 mkdir -p "$PREFIX/models"
-cp "$ROOT/models/models.sha256" "$PREFIX/models/models.sha256"
-local_ok=0
-if [ -f "$ROOT/models/face_detection_yunet_2023mar.onnx" ] && [ -f "$ROOT/models/face_recognition_sface_2021dec.onnx" ]; then
-    if (cd "$ROOT/models" && sha256sum -c models.sha256 >/dev/null 2>&1); then
-        local_ok=1
-    else
-        echo "local models failed checksum, ignoring them" >&2
-    fi
-fi
-if [ "$local_ok" = "1" ]; then
-    cp "$ROOT/models/face_detection_yunet_2023mar.onnx" "$ROOT/models/face_recognition_sface_2021dec.onnx" "$PREFIX/models/"
+cp "$MODELS_SRC/models.sha256" "$PREFIX/models/models.sha256"
+if [ "$models_ok" = "1" ]; then
+    cp "$MODELS_SRC/face_detection_yunet_2023mar.onnx" "$MODELS_SRC/face_recognition_sface_2021dec.onnx" "$PREFIX/models/"
     echo "models copied from checkout (checksums verified)"
 else
     "$ROOT/scripts/fetch_models.sh" "$PREFIX/models"

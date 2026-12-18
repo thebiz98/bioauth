@@ -44,6 +44,18 @@ def test_report(env):
     assert "pam-auth-update" in text
 
 
+def test_tools_section(env):
+    present = {"curl", "sha256sum", "fprintd-list"}
+    _, text = run(env, which=lambda n: f"/bin/{n}" if n in present else None)
+    assert "curl or wget: OK" in text
+    assert "sha256sum: OK" in text
+    assert "loginctl: MISSING" in text
+    assert "pamtester: missing" in text
+    assert "v4l2-ctl: not found" in text
+    assert "fprintd: OK" in text
+    assert "python >= 3.11: OK" in text
+
+
 def test_model_checksums(env):
     import hashlib
 

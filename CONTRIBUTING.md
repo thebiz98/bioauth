@@ -9,6 +9,9 @@ pip install -e '.[dev]'
 pytest
 ```
 
+Use `uv venv && uv pip install -e '.[dev]'` if you prefer uv. Tests marked `-m models` need the real models:
+run `scripts/fetch_models.sh models/` first, then `pytest -m models`.
+
 The development venv is for tests only. A real install that PAM uses must be root-owned (`scripts/install.sh`).
 
 ## Privacy rule
