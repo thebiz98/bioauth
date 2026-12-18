@@ -22,9 +22,13 @@ gdm-password = "lockscreen_only"   # only when the user already has a session (u
 
 [face]
 enabled = true
-match_threshold = 0.40         # cosine similarity; higher = stricter
+match_threshold = 0.50         # cosine similarity; higher = stricter (frontal matches usually score 0.65+)
 consecutive_matches = 2        # matching frames in a row required
 min_brightness = 40            # skip frames darker than this (0-255 mean)
+max_yaw = 0.15                 # head-turn limit (nose offset / eye distance); smaller = stricter
+pitch_min = 0.35               # nose height between eye line (0) and mouth line (1); outside = up/down
+pitch_max = 0.75
+min_face_ratio = 0.25          # face width / frame width; smaller faces (too far away) are ignored
 
 [face.camera]
 type = "opencv"

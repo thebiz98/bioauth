@@ -16,6 +16,8 @@ from bioauth.core.interfaces import Modality
 from bioauth.core.types import AuthRequest, AuthResult, Outcome
 
 ORCH = "orchestrator"
+# Extra time past the deadline so a modality can return its own TIMEOUT (with diagnostics).
+GRACE_SECONDS = 0.5
 
 
 def _safe(call, default: bool = False) -> bool:  # noqa: ANN001
@@ -42,7 +44,8 @@ def run(modalities: list[Modality], req: AuthRequest, mode: str) -> AuthResult:
     - "any": first MATCH wins. If none matched: NO_MATCH, except UNAVAILABLE when every
       result was UNAVAILABLE/ERROR/CANCELLED-free of any NO_MATCH (nothing could actually judge).
     - "all": first non-MATCH is returned; if all match, MATCH from "orchestrator" with the min score.
-    - Deadline passes -> TIMEOUT. Unknown mode -> ERROR.
+    - A single modality's result is passed through unchanged (keeps its score and detail).
+    - Deadline plus a short grace passes -> TIMEOUT. Unknown mode -> ERROR.
     """
     if mode not in ("any", "all"):
         return AuthResult(ORCH, Outcome.ERROR, detail=f"unknown mode {mode!r}")
@@ -63,7 +66,7 @@ def run(modalities: list[Modality], req: AuthRequest, mode: str) -> AuthResult:
     try:
         futs = [ex.submit(_call, m, req, cancel) for m in avail]
         try:
-            for f in as_completed(futs, timeout=max(0.0, req.deadline - monotonic())):
+            for f in as_completed(futs, timeout=max(0.0, req.deadline - monotonic()) + GRACE_SECONDS):
                 try:
                     r = f.result()
                 except Exception as e:
@@ -84,6 +87,8 @@ def run(modalities: list[Modality], req: AuthRequest, mode: str) -> AuthResult:
             return AuthResult(ORCH, Outcome.MATCH, score=min(scores) if scores else None)
         if results and all(r.outcome is Outcome.UNAVAILABLE for r in results):
             return AuthResult(ORCH, Outcome.UNAVAILABLE, detail="all modalities unavailable")
+        if len(avail) == 1 and len(results) == 1:
+            return results[0]  # keep the modality's own outcome, score and detail
         return AuthResult(ORCH, Outcome.NO_MATCH)
     finally:
         cancel.set()

@@ -46,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     t = sub.add_parser("test", help="run the full pipeline without PAM")
     t.add_argument("--user")
     t.add_argument("--service")
+    t.add_argument("--frames", action="store_true", help="print one diagnostic line per camera frame")
 
     d = sub.add_parser("doctor", help="check the environment")
     d.add_argument("--write-config", action="store_true")
@@ -101,6 +102,10 @@ def _cmd_enroll_face(args, env, cfg: Config) -> int:  # noqa: ANN001
         store=registry.build("store", cfg.face.store),
         add=args.add,
         min_brightness=cfg.face.min_brightness,
+        max_yaw=cfg.face.max_yaw,
+        pitch_min=cfg.face.pitch_min,
+        pitch_max=cfg.face.pitch_max,
+        min_face_ratio=cfg.face.min_face_ratio,
         prompt=print,
     )
     print(f"enrolled {len(tpl.embeddings)} samples for {user}")
@@ -134,6 +139,20 @@ def _cmd_remove_face(args, env, cfg: Config) -> int:  # noqa: ANN001
     return EXIT_OK
 
 
+def _fmt(v: object, spec: str = ".2f") -> str:
+    return format(v, spec) if isinstance(v, int | float) else "-"
+
+
+def _print_frame(info: dict) -> None:
+    """One diagnostic line per frame: numbers and the rejecting gate only."""
+    gate = info.get("gate")
+    verdict = f"score={_fmt(info.get('score'))}" if gate is None else f"rejected={gate}"
+    print(
+        f"frame yaw={_fmt(info.get('yaw'), '+.2f')} pitch={_fmt(info.get('pitch'))} "
+        f"face_ratio={_fmt(info.get('face_ratio'))} {verdict}"
+    )
+
+
 def _cmd_test(args, env, cfg: Config) -> int:  # noqa: ANN001
     user = validate_user(args.user or default_user(env))
     service = args.service or next(iter(cfg.policy.services), "")
@@ -143,6 +162,10 @@ def _cmd_test(args, env, cfg: Config) -> int:  # noqa: ANN001
     if service and cfg.policy.services.get(service) == "lockscreen_only":
         print("note: lockscreen_only reads your real session state")
     modalities = registry.build_modalities(cfg)
+    if args.frames:
+        for m in modalities:
+            if hasattr(m, "on_frame"):
+                m.on_frame = _print_frame
     for m in modalities:
         print(f"modality {m.name}: available={m.is_available()} enrolled={m.is_enrolled(user)}")
     t0 = time.monotonic()

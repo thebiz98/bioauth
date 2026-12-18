@@ -101,7 +101,9 @@ detector, embedder, template storage and modality. Everything else is concrete c
 - If the display manager runs its own fingerprint conversation (`pam_fprintd`), the device may be busy. Disable
   `pam_fprintd` for services where bioauth handles fingerprint.
 - Biometric authentication doesn't unlock GNOME Keyring/KWallet, which need the password.
+- The pose gate estimates **head pose**, not where the eyes are looking. With YuNet's 5 landmarks, turning the head
+  away is rejected, but looking sideways with the head straight is not.
 
 ## 9. Future work
 
-Liveness hook (blink/motion challenge), optional daemon entry point, distro packages (.deb/AUR), more adapters.
+Eye-gaze check (needs an eye-landmark model), liveness hook (blink/motion challenge), optional daemon entry point, distro packages (.deb/AUR), more adapters.

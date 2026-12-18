@@ -11,22 +11,27 @@ from typing import Any
 from bioauth.core.errors import BioauthError, DeviceUnavailable
 from bioauth.core.types import FaceTemplateSet
 from bioauth.face.matcher import cosine
+from bioauth.face.pose import estimate_pose, face_ratio, is_frontal
 from bioauth.face.quality import too_blurry, too_dark
 
 # Laplacian variance of a face crop; sharp 640x480 webcam faces are typically well above this.
 DEFAULT_MIN_BLUR_VAR = 30.0
 DUPLICATE_COSINE = 0.95
 
+# Slight movements only: samples must still pass the (loosened) unlock pose gate.
 POSES = (
     "look straight at the camera",
-    "turn slightly left",
-    "turn slightly right",
-    "tilt your head up a little",
-    "tilt your head down a little",
+    "tilt your head slightly to one side",
+    "tilt your head slightly to the other side",
+    "raise your chin a little",
+    "lower your chin a little",
     "smile",
-    "neutral face, move a bit closer",
-    "neutral face, move a bit back",
+    "neutral face, a little closer",
+    "neutral face, a little back",
 )
+
+# Enrollment accepts a somewhat wider pose range than unlock, for a little sample variety.
+POSE_LOOSEN = 1.5
 
 
 class EnrollmentError(BioauthError):
@@ -44,6 +49,10 @@ def enroll(
     add: bool = False,
     min_brightness: float = 40,
     min_blur_var: float = DEFAULT_MIN_BLUR_VAR,
+    max_yaw: float = 0.15,
+    pitch_min: float = 0.35,
+    pitch_max: float = 0.75,
+    min_face_ratio: float = 0.25,
     gap: float = 0.3,
     timeout: float = 60,
     prompt: Callable[[str], Any] = print,
@@ -62,6 +71,9 @@ def enroll(
     deadline = clock() + timeout
     last_accept = -1e18
     shown = -1
+    mid = (pitch_min + pitch_max) / 2
+    half = (pitch_max - pitch_min) / 2 * POSE_LOOSEN
+    pose_limits = (max_yaw * POSE_LOOSEN, max(0.0, mid - half), min(1.0, mid + half))
 
     try:
         camera.open()
@@ -82,6 +94,10 @@ def enroll(
                 continue
             faces = detector.detect(frame)
             if len(faces) != 1 or too_blurry(frame, faces[0], min_blur_var):
+                continue
+            if face_ratio(faces[0], frame) < min_face_ratio:
+                continue
+            if not is_frontal(estimate_pose(faces[0].landmarks), *pose_limits):
                 continue
             emb = embedder.embed(frame, faces[0])
             if any(cosine(emb.vector, v) > DUPLICATE_COSINE for v in vectors + accepted):

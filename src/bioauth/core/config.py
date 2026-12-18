@@ -62,9 +62,13 @@ def _default_store() -> ComponentCfg:
 @dataclass(frozen=True)
 class FaceCfg:
     enabled: bool = True
-    match_threshold: float = 0.40
+    match_threshold: float = 0.50
     consecutive_matches: int = 2
     min_brightness: float = 40
+    max_yaw: float = 0.15
+    pitch_min: float = 0.35
+    pitch_max: float = 0.75
+    min_face_ratio: float = 0.25
     camera: ComponentCfg = field(default_factory=_default_camera)
     detector: ComponentCfg = field(default_factory=_default_detector)
     embedder: ComponentCfg = field(default_factory=_default_embedder)
@@ -182,6 +186,10 @@ def parse_config(data: dict[str, Any]) -> Config:
             "match_threshold",
             "consecutive_matches",
             "min_brightness",
+            "max_yaw",
+            "pitch_min",
+            "pitch_max",
+            "min_face_ratio",
             "camera",
             "detector",
             "embedder",
@@ -189,9 +197,13 @@ def parse_config(data: dict[str, Any]) -> Config:
         },
         "face",
     )
-    threshold = _num(f, "match_threshold", 0.40, "face")
+    threshold = _num(f, "match_threshold", 0.50, "face")
     streak = _int(f, "consecutive_matches", 2, "face")
     brightness = _num(f, "min_brightness", 40, "face")
+    max_yaw = _num(f, "max_yaw", 0.15, "face")
+    pitch_min = _num(f, "pitch_min", 0.35, "face")
+    pitch_max = _num(f, "pitch_max", 0.75, "face")
+    min_ratio = _num(f, "min_face_ratio", 0.25, "face")
     if not 0 < threshold < 1:
         # A threshold <= 0 would accept almost any face; refuse it.
         raise ConfigError("face.match_threshold must be in (0, 1)")
@@ -199,12 +211,26 @@ def parse_config(data: dict[str, Any]) -> Config:
         raise ConfigError("face.consecutive_matches must be in [1, 20]")
     if not 0 <= brightness <= 255:
         raise ConfigError("face.min_brightness must be in [0, 255]")
+    if not 0 < max_yaw <= 1:
+        raise ConfigError("face.max_yaw must be in (0, 1]")
+    if not 0 < pitch_min < 1:
+        raise ConfigError("face.pitch_min must be in (0, 1)")
+    if not 0 < pitch_max < 1:
+        raise ConfigError("face.pitch_max must be in (0, 1)")
+    if pitch_min >= pitch_max:
+        raise ConfigError("face.pitch_min must be less than face.pitch_max")
+    if not 0 < min_ratio < 1:
+        raise ConfigError("face.min_face_ratio must be in (0, 1)")
     d = FaceCfg()
     face = FaceCfg(
         enabled=_bool(f, "enabled", True, "face"),
         match_threshold=threshold,
         consecutive_matches=streak,
         min_brightness=brightness,
+        max_yaw=max_yaw,
+        pitch_min=pitch_min,
+        pitch_max=pitch_max,
+        min_face_ratio=min_ratio,
         camera=_component(f.get("camera"), "face.camera", d.camera),
         detector=_component(f.get("detector"), "face.detector", d.detector),
         embedder=_component(f.get("embedder"), "face.embedder", d.embedder),

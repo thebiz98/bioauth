@@ -101,3 +101,24 @@ def test_camera_failure():
 def test_gap_respected():
     tpl, *_ = run(VECS, n=3, gap=1.0, timeout=60)
     assert len(tpl.embeddings) == 3
+
+
+def test_enroll_skips_turned_and_small_faces():
+    from tests.fakes import frontal_landmarks
+
+    lm = frontal_landmarks(5, 5, 30, 30)
+    lm[2, 0] += 8  # eye distance 12 -> yaw 0.67, beyond even the loosened limit
+    turned = make_box(5, 5, 30, 30, landmarks=lm)
+    small = make_box(5, 5, 8, 8)
+    for bad in (turned, small):
+        with pytest.raises(BioauthError):
+            run(VECS, n=2, faces=[[bad]], timeout=2)
+
+
+def test_enroll_accepts_mildly_turned_within_loosened_limit():
+    from tests.fakes import frontal_landmarks
+
+    lm = frontal_landmarks(5, 5, 30, 30)
+    lm[2, 0] += 2.4  # yaw 0.2: over 0.15 but within 0.15 * 1.5
+    tpl, *_ = run(VECS, n=2, faces=[[make_box(5, 5, 30, 30, landmarks=lm)]])
+    assert len(tpl.embeddings) == 2
