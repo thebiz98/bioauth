@@ -25,8 +25,23 @@ def make_frame(value: int = 128, h: int = 48, w: int = 64) -> Frame:
     return np.full((h, w, 3), value, dtype=np.uint8)
 
 
-def make_box(x: int = 10, y: int = 10, w: int = 20, h: int = 20, score: float = 0.99) -> FaceBox:
-    return FaceBox(x, y, w, h, score, np.zeros((5, 2), dtype=np.float32))
+def frontal_landmarks(x: float, y: float, w: float, h: float) -> np.ndarray:
+    """5x2 YuNet-ordered landmarks for a frontal face inside the box (yaw 0, pitch 0.5)."""
+    pts = [(0.3, 0.35), (0.7, 0.35), (0.5, 0.55), (0.35, 0.75), (0.65, 0.75)]
+    return np.array([(x + fx * w, y + fy * h) for fx, fy in pts], dtype=np.float32)
+
+
+def make_box(
+    x: int = 10,
+    y: int = 10,
+    w: int = 30,
+    h: int = 30,
+    score: float = 0.99,
+    landmarks: np.ndarray | None = None,
+) -> FaceBox:
+    """A face box; by default frontal and 47% of the default 64-px-wide fake frame."""
+    lm = frontal_landmarks(x, y, w, h) if landmarks is None else landmarks
+    return FaceBox(x, y, w, h, score, lm)
 
 
 class FakeCamera:

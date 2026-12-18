@@ -59,6 +59,7 @@ See [`config/config.example.toml`](config/config.example.toml). The most common 
 | An IR camera | its device path, or your own `FrameSource` class |
 | A supported fingerprint reader | `fingerprint.enabled = true` |
 | KDE / LightDM | add `sddm` / `lightdm` under `[policy.services]` |
+| Faces matching when turned away, or from too far | tighten `face.max_yaw`, `face.pitch_min` / `face.pitch_max` (head-pose gate) and raise `face.min_face_ratio` (minimum face width as a fraction of the frame). Tune `face.match_threshold` (default 0.50) with `sudo bioauth test --frames`, which prints yaw, pitch, face ratio and score per frame |
 
 ## Extending
 

@@ -33,10 +33,10 @@ def setup_logging(level: str = "info", address: str = "/dev/log") -> logging.Log
     return logger
 
 
-def _clean(value: str) -> str:
+def _clean(value: str, limit: int = 64) -> str:
     """Make a value safe for a single key=value log line."""
     s = "".join(c if c.isprintable() and not c.isspace() else "_" for c in str(value))
-    return s[:64] or "-"
+    return s[:limit] or "-"
 
 
 def format_attempt(ctx: PamContext, decision: str, result: AuthResult | None, ms: int) -> str:
@@ -46,6 +46,8 @@ def format_attempt(ctx: PamContext, decision: str, result: AuthResult | None, ms
         parts.append(f"outcome={result.outcome.value}")
         if result.score is not None:
             parts.append(f"score={result.score:.2f}")
+        if result.detail:
+            parts.append(f"detail={_clean(result.detail, 160)}")
     parts.append(f"ms={int(ms)}")
     return " ".join(parts)
 

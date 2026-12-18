@@ -6,7 +6,7 @@ import numpy as np
 
 from bioauth.core.types import Embedding, FaceTemplateSet
 
-DEFAULT_THRESHOLD = 0.40
+DEFAULT_THRESHOLD = 0.50  # keep in step with FaceCfg.match_threshold
 
 
 def cosine(a: np.ndarray, b: np.ndarray) -> float:

@@ -110,3 +110,36 @@ def test_load_requires_root_owned(tmp_path):
     p.write_text("")
     with pytest.raises(ConfigError):
         load_config(p, require_root_owned=True)
+
+
+def test_new_face_gate_defaults_and_overrides():
+    f = parse_config({}).face
+    assert (f.match_threshold, f.max_yaw, f.pitch_min, f.pitch_max, f.min_face_ratio) == (
+        0.50,
+        0.15,
+        0.35,
+        0.75,
+        0.25,
+    )
+    f = parse_config({"face": {"max_yaw": 1, "pitch_min": 0.2, "pitch_max": 0.9, "min_face_ratio": 0.5}}).face
+    assert (f.max_yaw, f.pitch_min, f.pitch_max, f.min_face_ratio) == (1.0, 0.2, 0.9, 0.5)
+
+
+@pytest.mark.parametrize(
+    "face",
+    [
+        {"max_yaw": 0},
+        {"max_yaw": 1.5},
+        {"max_yaw": "x"},
+        {"pitch_min": 0},
+        {"pitch_max": 1},
+        {"pitch_min": 0.6, "pitch_max": 0.5},
+        {"pitch_min": 0.5, "pitch_max": 0.5},
+        {"min_face_ratio": 0},
+        {"min_face_ratio": 1},
+        {"min_face_ratio": True},
+    ],
+)
+def test_bad_face_gate_values(face):
+    with pytest.raises(ConfigError):
+        parse_config({"face": face})

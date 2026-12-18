@@ -33,4 +33,6 @@ def test_dimension_mismatch():
 
 
 def test_threshold():
-    assert DEFAULT_THRESHOLD == 0.40
+    from bioauth.core.config import FaceCfg
+
+    assert DEFAULT_THRESHOLD == FaceCfg().match_threshold == 0.50

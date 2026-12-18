@@ -141,6 +141,8 @@ Entry points catch `Exception` as a last resort. Everything maps to exit 1.
   `ComponentCfg(type: str, options: dict)` for every pluggable component.
 - Validation: unknown top-level keys → `ConfigError`. Thresholds and timeouts are range-checked.
   Policy rule values ∈ {`allow`, `lockscreen_only`}.
+- `[face]` gate keys: `match_threshold` (default 0.50, in (0, 1)), `max_yaw` (0.15, in (0, 1]), `pitch_min` (0.35) and
+  `pitch_max` (0.75), each in (0, 1) with `pitch_min < pitch_max`, and `min_face_ratio` (0.25, in (0, 1)).
 - Example: see `config/config.example.toml`.
 
 ## 6. Registry — `core/registry.py`
@@ -173,7 +175,7 @@ def run(modalities: list[Modality], req: AuthRequest, mode: str) -> AuthResult:
     with ThreadPoolExecutor(len(avail)) as ex:
         futs = {ex.submit(m.authenticate, req, cancel): m for m in avail}
         try:
-            for f in as_completed(futs, timeout=max(0, req.deadline - monotonic())):
+            for f in as_completed(futs, timeout=max(0, req.deadline - monotonic()) + GRACE)  # GRACE = 0.5 s:
                 r = f.result()
                 if mode == "any" and r.outcome is MATCH:     cancel.set(); return r
                 if mode == "all" and r.outcome is not MATCH: cancel.set(); return r
@@ -181,6 +183,10 @@ def run(modalities: list[Modality], req: AuthRequest, mode: str) -> AuthResult:
             cancel.set(); return AuthResult("orchestrator", TIMEOUT)
     return (all matched → MATCH) if mode == "all" else NO_MATCH
 ```
+The 0.5 s grace lets a modality return its own TIMEOUT (with its counters and best score) instead of the
+orchestrator cutting it off; the orchestrator's own TIMEOUT fires only after deadline + grace, and `run()` never
+joins worker threads, so a modality that ignores `cancel` cannot hold it longer. With a single available modality
+in "any" mode, its own `AuthResult` (score, detail) is returned unchanged instead of a bare NO_MATCH.
 
 ## 8. PolicyGate — `core/policy.py`
 
@@ -214,7 +220,16 @@ within `open_timeout` wins. If none does → `DeviceUnavailable`. Grayscale/IR f
 
 ### Matcher — `face/matcher.py`
 `best_score(e: Embedding, tpl: FaceTemplateSet) -> float` = max cosine similarity over enrolled vectors.
-Default threshold 0.40 (SFace reference 0.363; slightly stricter).
+Config default threshold 0.50 (SFace reference 0.363; stricter, since frontal matches score 0.65+ and a head turned well away still reached 0.42).
+
+### Pose and size — `face/pose.py` (pure numpy)
+YuNet landmark rows: right eye (image left), left eye, nose, right mouth corner, left mouth corner. The eye vector is
+oriented left to right, roll is its angle, and all landmarks are rotated about the eye midpoint by minus the roll.
+Then `yaw = (nose_x - eye_mid_x) / eye_distance` (gate uses `abs`) and
+`pitch = (nose_y - eye_y) / (mouth_y - eye_y)` (mouth_y = mean of the corners). Non-finite, wrong-shaped or
+degenerate geometry (eye distance ≈ 0, mouth less than 0.2 eye distances below the eyes) gives `None`, which is
+never frontal. `is_frontal(pose, max_yaw, pitch_min, pitch_max)`; `face_ratio(box, frame) = box.w / frame.width`.
+This is head pose only, not gaze.
 
 ### Quality — `face/quality.py`
 `too_dark(frame, min_brightness)` (mean gray), `too_blurry(frame, box, min_var)` (Laplacian variance on the face crop).
@@ -234,17 +249,24 @@ loop while not cancel and now < deadline:
         if now - last_face > no_face_abort_seconds: return NO_MATCH("no face")
         continue
     last_face = now
+    if face_ratio < min_face_ratio:        streak = 0 ; small += 1 ; continue    # size gate
+    if not is_frontal(pose(faces[0])):     streak = 0 ; pose += 1  ; continue    # pose gate
     s = best_score(embed(f, faces[0]), tpl)
+    best = max(best, s)
     streak = streak + 1 if s >= threshold else 0
     if streak >= consecutive_matches: return MATCH(score=s)
-return CANCELLED if cancel else TIMEOUT
+return CANCELLED if cancel else TIMEOUT(score=best)
 finally: camera.close()
 ```
+Gated frames still refresh `last_face`, so a present but turned face does not trigger the "no face" abort. Counters
+`frames dark noface multi small pose scored` and the best score are returned as `detail` (integers and one float) on
+MATCH, TIMEOUT and the "no face" NO_MATCH, with `score=best`. An optional `on_frame(dict)` hook receives plain numbers
+per frame (`gate`, `yaw`, `pitch`, `face_ratio`, `score`) and powers `bioauth test --frames`; errors in it are ignored.
 
 ### Enrollment — `face/enroll.py`
 `enroll(user, n=8, add=False)`: capture loop with gates (exactly one face, not too dark, not blurry). Waits ≥ 0.3 s
-between samples to get pose variety. Rejects near-duplicates (cosine > 0.95 to an accepted sample). Prompts on the terminal
-("turn slightly left…"). Saves a `FaceTemplateSet`. `add=True` appends to the existing set if the `model_id` matches.
+between samples to get pose variety. Applies the size gate and the pose gate with the pose limits loosened 1.5x. Rejects near-duplicates (cosine > 0.95 to an accepted sample). Prompts on the terminal
+(slight movements only, such as "raise your chin a little"). Saves a `FaceTemplateSet`. `add=True` appends to the existing set if the `model_id` matches.
 
 ## 10. FileTemplateStore — `storage/file_store.py`
 
@@ -294,7 +316,7 @@ except BaseException: log ; exit 1
 | `enroll finger [--user U]` | yes | Runs `fprintd-enroll U` |
 | `list` | yes | Enrolled modalities per user |
 | `remove face [--user U]` | yes | |
-| `test [--user U] [--service S]` | yes | Full pipeline without PAM. Prints policy decision, scores, timings |
+| `test [--user U] [--service S] [--frames]` | yes | Full pipeline without PAM. Prints policy decision, scores, detail counters, timings. `--frames` prints one line per frame: yaw, pitch, face_ratio, score or rejecting gate |
 | `doctor [--write-config]` | no (write needs root) | Cameras, fprintd devices, PAM services, DM/DE, permissions, models |
 | `pam enable/disable/status <service> \| --all` | yes | See below |
 
@@ -313,7 +335,7 @@ except BaseException: log ; exit 1
 ## 13. Logging
 
 stdlib `logging` → `SysLogHandler("/dev/log")`, ident `bioauth`. One line per attempt:
-`service=… user=… decision=… modality=… outcome=… score=0.52 ms=840`. Never embeddings, images or env dumps.
+`service=… user=… decision=… modality=… outcome=… score=0.52 detail=frames=38_dark=0_noface=2_multi=0_small=4_pose=21_scored=11_best=0.43 ms=840` (`detail` cleaned, at most 160 chars). Never embeddings, images or env dumps.
 
 ## 14. Testing strategy
 

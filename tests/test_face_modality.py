@@ -12,6 +12,7 @@ from tests.fakes import (
     FakeDetector,
     FakeEmbedder,
     MemoryStore,
+    frontal_landmarks,
     make_box,
     make_frame,
 )
@@ -75,14 +76,14 @@ def test_multiple_faces_reset_and_no_match():
 def test_multiple_faces_only_never_matches():
     m, cam, emb = build([GOOD], faces=[[make_box(), make_box(30, 10)]], tick=0.5)
     r = run(m)
-    assert r.outcome is Outcome.NO_MATCH and r.detail == "no face"
+    assert r.outcome is Outcome.NO_MATCH and r.detail.startswith("no face ")
     assert emb.calls == 0
 
 
 def test_no_face_abort():
     m, cam, _ = build([GOOD], faces=[[]], tick=0.5)
     r = run(m)
-    assert r.outcome is Outcome.NO_MATCH and r.detail == "no face"
+    assert r.outcome is Outcome.NO_MATCH and r.detail.startswith("no face ")
     assert cam.close_calls == 1
 
 
@@ -170,3 +171,76 @@ def test_is_enrolled_and_available():
     m, _, _ = build([GOOD])
     assert m.is_available() and m.is_enrolled("u") and not m.is_enrolled("zzz")
     assert m.name == "face"
+
+
+def turned_box():
+    """Nose pushed toward one eye: yaw well above the 0.15 limit."""
+    lm = frontal_landmarks(10, 10, 30, 30)
+    lm[2, 0] += 6.0  # eye distance is 12 px -> yaw 0.5
+    return make_box(landmarks=lm)
+
+
+def test_turned_face_never_matches_even_with_high_scores():
+    m, cam, emb = build([GOOD], faces=[[turned_box()]], tick=0.05)
+    r = run(m, deadline=5.0)
+    assert r.outcome is Outcome.TIMEOUT
+    assert emb.calls == 0
+    assert "pose=" in r.detail and "pose=0" not in r.detail and "scored=0" in r.detail
+
+
+def test_small_face_never_matches():
+    m, cam, emb = build([GOOD], faces=[[make_box(10, 10, 8, 8)]], tick=0.05)
+    r = run(m, deadline=5.0)
+    assert r.outcome is Outcome.TIMEOUT
+    assert emb.calls == 0
+    assert "small=0" not in r.detail and "scored=0" in r.detail
+
+
+def test_degenerate_landmarks_rejected():
+    zero = make_box(landmarks=np.zeros((5, 2), dtype=np.float32))
+    m, cam, emb = build([GOOD], faces=[[zero]], tick=0.05)
+    assert run(m, deadline=5.0).outcome is Outcome.TIMEOUT
+    assert emb.calls == 0
+
+
+def test_turned_frame_resets_streak():
+    # good, turned, good, good: the turned frame between must reset the streak
+    m, cam, emb = build([GOOD], faces=[[make_box()], [turned_box()], [make_box()], [make_box()]])
+    r = run(m)
+    assert r.outcome is Outcome.MATCH
+    assert emb.calls == 3  # frames 1, 3, 4 scored; frame 2 skipped
+    assert "pose=1" in r.detail
+
+
+def test_detail_counters_and_best_on_timeout_and_no_match():
+    m, cam, _ = build([GOOD, BAD], tick=0.5)
+    r = run(m, deadline=20.0)
+    assert r.outcome is Outcome.TIMEOUT
+    assert r.score is not None and r.score > 0.99
+    assert "frames=" in r.detail and "scored=" in r.detail and "best=1.00" in r.detail
+    m, cam, _ = build([GOOD], faces=[[]], tick=0.5)
+    r = run(m)
+    assert r.outcome is Outcome.NO_MATCH and "noface=" in r.detail and "best=-" in r.detail
+
+
+def test_present_but_turned_face_does_not_trigger_no_face_abort():
+    m, cam, _ = build([GOOD], faces=[[turned_box()]], tick=0.5)  # abort after 2 s of no face
+    r = run(m, deadline=20.0)
+    assert r.outcome is Outcome.TIMEOUT  # not NO_MATCH "no face"
+
+
+def test_on_frame_hook_gets_plain_numbers_and_errors_are_ignored():
+    frames = []
+    m, cam, _ = build([GOOD], faces=[[turned_box()], [make_box()], [make_box()]])
+    m.on_frame = frames.append
+    assert run(m).outcome is Outcome.MATCH
+    assert frames[0]["gate"] == "pose" and frames[1]["gate"] is None
+    assert all(isinstance(v, float | str | type(None)) for f in frames for v in f.values())
+    assert frames[1]["score"] > 0.99 and "yaw" in frames[1] and "face_ratio" in frames[1]
+
+    def boom(_):
+        raise RuntimeError("x")
+
+    m, cam, _ = build([GOOD])
+    m.on_frame = boom
+    assert run(m).outcome is Outcome.MATCH
