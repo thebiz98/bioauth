@@ -2,6 +2,7 @@
 # bioauth pre-commit hook: structural privacy checks.
 # Enable once per clone:  git config core.hooksPath .githooks
 # Content rules (no usernames, hostnames, serials, device paths) live in AGENTS.md.
+# Optional content scan: put your own strings in local-docs/denylist.txt (gitignored).
 fail=0
 
 # 1. local-docs/ must stay ignored.
@@ -17,6 +18,27 @@ if [ -n "$staged" ]; then
     echo "$staged" | sed 's/^/  /' >&2
     echo "  git restore --staged local-docs/" >&2
     fail=1
+fi
+
+# 3. Staged additions must not contain any string from the local denylist (gitignored).
+#    local-docs/denylist.txt: one fixed string per line, case-insensitive, '#' comments.
+deny=local-docs/denylist.txt
+if [ -f "$deny" ]; then
+    pats=$(mktemp)
+    grep -vE '^[[:space:]]*(#|$)' "$deny" > "$pats"
+    if [ -s "$pats" ]; then
+        hits=$(git diff --cached -U0 --no-color --diff-filter=ACMR \
+               | grep -E '^\+' | grep -vE '^\+\+\+ ' | grep -inFf "$pats" || true)
+        names=$(git diff --cached --name-only --diff-filter=ACMR | grep -iFf "$pats" || true)
+        if [ -n "$hits$names" ]; then
+            echo "pre-commit: staged changes contain machine-specific strings from $deny" >&2
+            echo "  (matching lines are not printed; run: git diff --cached | grep -inFf $deny)" >&2
+            fail=1
+        fi
+    fi
+    rm -f "$pats"
+else
+    echo "pre-commit: note: $deny not found; skipping content scan (see AGENTS.md)." >&2
 fi
 
 [ "$fail" -eq 0 ] || { echo "pre-commit: commit blocked (see AGENTS.md)." >&2; exit 1; }

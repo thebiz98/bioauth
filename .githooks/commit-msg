@@ -1,0 +1,13 @@
+#!/bin/sh
+# bioauth commit-msg hook: block commit messages containing strings from the local denylist.
+deny=local-docs/denylist.txt
+[ -f "$deny" ] || exit 0
+pats=$(mktemp)
+grep -vE '^[[:space:]]*(#|$)' "$deny" > "$pats"
+if [ -s "$pats" ] && grep -vE '^#' "$1" | grep -qiFf "$pats"; then
+    rm -f "$pats"
+    echo "commit-msg: message contains machine-specific strings from $deny; commit blocked." >&2
+    exit 1
+fi
+rm -f "$pats"
+exit 0
