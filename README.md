@@ -31,16 +31,21 @@ your hardware, enroll, and enable it for the PAM services you choose.
 - A V4L2 webcam (an IR camera works better) and/or a libfprint-supported fingerprint reader
   (check `fprintd-list <user>`).
 
-## Quick start (planned)
+## Quick start
 
 ```bash
 git clone <repo-url> bioauth && cd bioauth
 sudo ./scripts/install.sh                 # root-owned venv in /opt/bioauth + models (checksum-verified)
 sudo bioauth doctor --write-config        # detect hardware -> /etc/bioauth/config.toml
+                                          # review the camera order in /etc/bioauth/config.toml
 sudo bioauth enroll face                  # capture your face
 sudo bioauth test                         # try the full pipeline without PAM
 sudo bioauth pam enable gdm-password      # enable on the lock screen (GNOME/GDM)
 ```
+
+Keep a root shell open while testing, and do a dry run with `pamtester` before relying on the lock screen
+(see [`docs/RECOVERY.md`](docs/RECOVERY.md)). Add `--with-fingerprint` to `install.sh` for fprintd support.
+Remove everything with `sudo ./scripts/uninstall.sh` (`--purge` also deletes config and enrolled templates).
 
 Undo at any time with `sudo bioauth pam disable --all`. If you ever get locked out, see [`docs/RECOVERY.md`](docs/RECOVERY.md).
 
