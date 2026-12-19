@@ -56,8 +56,11 @@ detector, embedder, template storage and modality. Everything else is concrete c
    - The service has a rule in config (absent = disabled).
    - Not a remote session (`PAM_RHOST` empty) when `skip_remote = true`.
    - The user is not root, unless `allow_root = true`.
-   - Rule `lockscreen_only`: the user **already has a logind session**. This tells unlock apart from first login on
-     display managers that use one PAM service for both (e.g. GDM's `gdm-password`).
+   - Rule `lockscreen_only`: the user has a **local graphical logind session that is locked**
+     (Type x11/wayland/mir, Remote=no, Class=user, LockedHint=yes). This tells unlock apart from first login on
+     display managers that use one PAM service for both (e.g. GDM's `gdm-password`). A TTY or SSH session does not count,
+     so logging in on a TTY cannot make the login screen accept a face. `require_locked = false` drops the
+     LockedHint check (weaker) for desktops that do not set it; `bioauth doctor` shows your sessions' values.
 3. **Orchestrator** runs the available modalities in parallel under one deadline (default 4 s).
    `mode = "any"`: the first match wins and the others are cancelled. `mode = "all"`: every modality must match (2FA).
 4. Exit 0 → `success=done` → authenticated. Every other outcome (no match, timeout, missing camera, crash) exits
@@ -97,7 +100,7 @@ detector, embedder, template storage and modality. Everything else is concrete c
   `no_face_abort_seconds` stops early when no face is in view.
 - If another application is using the camera, bioauth reports *unavailable* quickly and falls back to the password.
 - SELinux/AppArmor policies may block camera access from `pam_exec` on some distributions.
-- `lockscreen_only` requires systemd-logind.
+- `lockscreen_only` requires systemd-logind, and a desktop that sets `LockedHint` on lock (else set `policy.require_locked = false`).
 - If the display manager runs its own fingerprint conversation (`pam_fprintd`), the device may be busy. Disable
   `pam_fprintd` for services where bioauth handles fingerprint.
 - Biometric authentication doesn't unlock GNOME Keyring/KWallet, which need the password.

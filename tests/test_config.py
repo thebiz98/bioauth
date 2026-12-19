@@ -32,6 +32,15 @@ def test_defaults_match_example():
     assert isinstance(d, Config)
 
 
+def test_require_locked():
+    assert parse_config({}).policy.require_locked is True
+    assert load_config(EXAMPLE).policy.require_locked is True
+    assert parse_config({"policy": {"require_locked": False}}).policy.require_locked is False
+    for bad in ("no", 0, 1):
+        with pytest.raises(ConfigError):
+            parse_config({"policy": {"require_locked": bad}})
+
+
 def test_unknown_keys():
     for data in (
         {"bogus": {}},
