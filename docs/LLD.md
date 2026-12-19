@@ -202,8 +202,13 @@ Checks run in this order, and the first failure returns `(False, reason)`:
 2. The user exists (`pwd.getpwnam`). Root is refused unless `allow_root`.
 3. `ctx.service in cfg.services`.
 4. `skip_remote` and `rhost` non-empty → deny.
-5. Rule `lockscreen_only`: `loginctl list-sessions --output=json` contains a session for the user with `class == "user"`.
-   Fallback: `/run/systemd/users/<uid>` exists. If neither can be determined → deny.
+5. Rule `lockscreen_only`: `loginctl list-sessions --output=json` is used to find the user's sessions (matched by uid and
+   name). For each, one `loginctl show-session <id> -p Class -p Type -p Remote -p State -p LockedHint` call must
+   show `Class=user`, `State` not `closing`, `Type` in {`x11`, `wayland`, `mir`}, `Remote=no` and, when
+   `policy.require_locked` is true (default), `LockedHint=yes`. A session whose `show-session` fails is skipped.
+   Reasons: `no graphical session`, `session not locked`, `loginctl unavailable` (loginctl failed or bad JSON).
+   Anything but a qualifying session → deny. There is no `/run/systemd/users/<uid>` fallback: it cannot tell a graphical
+   session from a TTY one. A TTY or SSH login therefore no longer lets the GDM login screen accept a face.
 6. Allow.
 
 ## 9. Face pipeline

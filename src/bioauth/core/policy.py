@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import pwd
 import subprocess
 from collections.abc import Callable, Mapping
@@ -28,25 +27,39 @@ class PamContext:
         return cls(g("PAM_USER"), g("PAM_SERVICE"), g("PAM_TYPE"), g("PAM_RHOST"), g("PAM_TTY"))
 
 
-def _session_class(sid: str, run) -> str | None:  # noqa: ANN001
-    """Class of one session via `loginctl show-session` (systemd < 256 omits it from list-sessions)."""
-    p = run(
-        ["loginctl", "show-session", sid, "-p", "Class", "--value"],
-        capture_output=True,
-        text=True,
-        timeout=2,
-    )
-    return p.stdout.strip() if p.returncode == 0 else None
+_GRAPHICAL_TYPES = {"x11", "wayland", "mir"}
+_PROPS = ("Class", "Type", "Remote", "State", "LockedHint")
 
 
-def has_user_session(user: str, uid: int, *, run=subprocess.run, exists=os.path.exists) -> bool | None:  # noqa: ANN001
-    """True/False if a live "user"-class session exists for `user`; None if it cannot be determined.
+def _session_props(sid: str, run) -> dict[str, str] | None:  # noqa: ANN001
+    """Properties of one session via `loginctl show-session` (None if the call fails)."""
+    cmd = ["loginctl", "show-session", sid]
+    for prop in _PROPS:
+        cmd += ["-p", prop]
+    p = run(cmd, capture_output=True, text=True, timeout=2)
+    if p.returncode != 0:
+        return None
+    props: dict[str, str] = {}
+    for line in p.stdout.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            props[key.strip()] = value.strip()
+    return props
 
-    Uses `loginctl list-sessions --output=json`. Older systemd (< 256) leaves out the "class" field,
-    so for such entries the class is read with `loginctl show-session <id> -p Class`. Greeter
-    sessions (class "greeter", e.g. user gdm), sessions of other users and sessions in state
-    "closing" (just logged out) do not count. If loginctl fails or prints bad JSON, falls back to
-    /run/systemd/users/<uid>.
+
+def has_locked_graphical_session(
+    user: str,
+    uid: int,
+    *,
+    require_locked: bool = True,
+    run=subprocess.run,  # noqa: ANN001
+) -> tuple[bool | None, str]:
+    """(True, "ok") if `user` has a local graphical session that is locked; else (False, reason).
+
+    A qualifying session has Class "user", a State other than "closing", Type x11/wayland/mir
+    (a TTY or unspecified session does not count), Remote "no" and, when `require_locked`,
+    LockedHint "yes". Sessions of other users and sessions whose properties cannot be read are
+    skipped. Returns (None, "loginctl unavailable") if loginctl fails or prints bad JSON.
     """
     try:
         p = run(
@@ -55,30 +68,30 @@ def has_user_session(user: str, uid: int, *, run=subprocess.run, exists=os.path.
             text=True,
             timeout=2,
         )
-        if p.returncode == 0:
-            sessions = json.loads(p.stdout)
-            if isinstance(sessions, list):
-                for s in sessions:
-                    if not isinstance(s, dict):
-                        continue
-                    if s.get("uid") != uid and s.get("user") != user:
-                        continue
-                    if s.get("state") == "closing":
-                        continue
-                    cls = s.get("class")
-                    if cls is None and s.get("session") is not None:
-                        cls = _session_class(str(s["session"]), run)
-                    if cls == "user":
-                        return True
-                return False
-    except Exception:  # noqa: S110
-        pass
-    try:
-        if exists(f"/run/systemd/users/{uid}"):
-            return True
-    except Exception:  # noqa: S110
-        pass
-    return None
+        if p.returncode != 0:
+            return None, "loginctl unavailable"
+        sessions = json.loads(p.stdout)
+        if not isinstance(sessions, list):
+            return None, "loginctl unavailable"
+        graphical = False
+        for s in sessions:
+            if not isinstance(s, dict) or s.get("session") is None:
+                continue
+            if s.get("uid") != uid and s.get("user") != user:
+                continue
+            props = _session_props(str(s["session"]), run)
+            if props is None:
+                continue
+            if props.get("Class") != "user" or props.get("State") == "closing":
+                continue
+            if props.get("Type") not in _GRAPHICAL_TYPES or props.get("Remote") != "no":
+                continue
+            graphical = True
+            if not require_locked or props.get("LockedHint") == "yes":
+                return True, "ok"
+        return False, "session not locked" if graphical else "no graphical session"
+    except Exception:
+        return None, "loginctl unavailable"
 
 
 def check(
@@ -86,7 +99,7 @@ def check(
     cfg: PolicyCfg,
     *,
     getpwnam: Callable[[str], pwd.struct_passwd] = pwd.getpwnam,
-    has_session: Callable[[str, int], bool | None] | None = None,
+    has_session: Callable[[str, int], tuple[bool | None, str]] | None = None,
 ) -> tuple[bool, str]:
     """Return (allowed, reason). Order follows the LLD; first failure wins.
 
@@ -110,7 +123,10 @@ def check(
     if rule not in _RULES:
         return False, f"unknown rule {rule!r}"
     if rule == "lockscreen_only":
-        hs = has_session or has_user_session
-        if hs(ctx.user, pw.pw_uid) is not True:
-            return False, "lockscreen_only: no existing session"
+        hs = has_session or (
+            lambda u, i: has_locked_graphical_session(u, i, require_locked=cfg.require_locked)
+        )
+        ok, reason = hs(ctx.user, pw.pw_uid)
+        if ok is not True:
+            return False, f"lockscreen_only: {reason}"
     return True, "ok"

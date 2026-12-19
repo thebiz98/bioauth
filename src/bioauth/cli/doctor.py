@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import getpass
 import hashlib
 import importlib.util
+import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -35,6 +38,8 @@ log_level = "info"
 mode = "any"                   # any = first successful modality wins; all = every enabled modality must match
 skip_remote = true             # never run for remote (SSH) sessions
 allow_root = false
+# false = only require a local graphical session (weaker); for desktops that do not set LockedHint
+require_locked = true
 
 [policy.services]              # PAM service -> rule. Services not listed are disabled.
 {services}
@@ -163,6 +168,43 @@ def report_tools(out: Callable[[str], None], which: Callable[[str], str | None] 
         out(f"  {label}: {'OK' if found(*names) else bad} ({note})")
 
 
+def report_sessions(
+    out: Callable[[str], None],
+    user: str | None = None,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> None:
+    """List the invoking user's login sessions, so you can see whether the desktop sets LockedHint."""
+    from bioauth.core.policy import _PROPS, _session_props
+
+    user = user or os.environ.get("SUDO_USER") or getpass.getuser()
+    out(f"sessions of {user} (lockscreen_only needs Class=user, graphical Type, Remote=no, LockedHint=yes):")
+    try:
+        p = run(
+            ["loginctl", "list-sessions", "--output=json", "--no-pager"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if p.returncode != 0:
+            raise OSError(p.returncode)
+        rows = [s for s in json.loads(p.stdout) if isinstance(s, dict) and s.get("user") == user]
+    except Exception:
+        out("  loginctl unavailable")
+        return
+    if not rows:
+        out("  none")
+    for s in rows:
+        sid = str(s.get("session"))
+        try:
+            props = _session_props(sid, run)
+        except Exception:
+            props = None
+        if props is None:
+            out(f"  {sid}: properties unavailable")
+            continue
+        out(f"  {sid}: " + " ".join(f"{k}={props.get(k, '?')}" for k in _PROPS))
+
+
 def _mode_str(st: os.stat_result) -> str:
     return f"{stat.S_IMODE(st.st_mode):04o} uid={st.st_uid}"
 
@@ -180,6 +222,7 @@ def run_doctor(
     geteuid: Callable[[], int] = os.geteuid,
     chown: Callable[[str | Path, int, int], None] | None = None,
     which: Callable[[str], str | None] = shutil.which,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
     out: Callable[[str], None] = print,
 ) -> int:
     """Print a report; return 0, or 1 if --write-config failed."""
@@ -190,6 +233,7 @@ def run_doctor(
     out(f"opencv: {cv2.__version__}")
 
     report_tools(out, which)
+    report_sessions(out, run=run)
 
     cams = find_cameras(by_id_dir)
     out(f"cameras under {by_id_dir}: {len(cams)}")

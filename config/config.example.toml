@@ -12,9 +12,11 @@ log_level = "info"
 mode = "any"                   # any = first successful modality wins; all = every enabled modality must match
 skip_remote = true             # never run for remote (SSH) sessions
 allow_root = false
+# false = only require a local graphical session (weaker); for desktops that do not set LockedHint
+require_locked = true
 
 [policy.services]              # PAM service -> rule. Services not listed are disabled.
-gdm-password = "lockscreen_only"   # only when the user already has a session (unlock, not first login)
+gdm-password = "lockscreen_only"   # only when the user has a locked local graphical session (unlock, not login)
 # sudo     = "allow"
 # polkit-1 = "allow"
 # sddm     = "lockscreen_only"     # KDE

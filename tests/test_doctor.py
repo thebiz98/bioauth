@@ -25,6 +25,7 @@ def env(tmp_path):
         pam_dir=pam,
         sums_path=tmp_path / "sums",
         chown=lambda *a: None,
+        run=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()),
     )
 
 
@@ -54,6 +55,30 @@ def test_tools_section(env):
     assert "v4l2-ctl: not found" in text
     assert "fprintd: OK" in text
     assert "python >= 3.11: OK" in text
+
+
+def test_sessions_section_unavailable(env):
+    _, text = run(env)
+    assert "loginctl unavailable" in text
+
+
+def test_sessions_section_lists_props():
+    import json
+    from types import SimpleNamespace
+
+    def fake(cmd, **kw):
+        if cmd[1] == "list-sessions":
+            rows = [{"session": "2", "user": "alice"}, {"session": "3", "user": "bob"}]
+            return SimpleNamespace(returncode=0, stdout=json.dumps(rows))
+        return SimpleNamespace(
+            returncode=0, stdout="Class=user\nType=wayland\nRemote=no\nState=active\nLockedHint=no\n"
+        )
+
+    lines = []
+    doctor.report_sessions(lines.append, "alice", fake)
+    text = "\n".join(lines)
+    assert "2: Class=user Type=wayland Remote=no State=active LockedHint=no" in text
+    assert "3:" not in text
 
 
 def test_model_checksums(env):

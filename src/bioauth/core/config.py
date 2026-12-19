@@ -38,6 +38,7 @@ class PolicyCfg:
     mode: str = "any"
     skip_remote: bool = True
     allow_root: bool = False
+    require_locked: bool = True
     services: dict[str, str] = field(default_factory=dict)
 
 
@@ -163,7 +164,7 @@ def parse_config(data: dict[str, Any]) -> Config:
     general = GeneralCfg(timeout, abort, level)
 
     p = _table(data.get("policy", {}), "policy")
-    _check_keys(p, {"mode", "skip_remote", "allow_root", "services"}, "policy")
+    _check_keys(p, {"mode", "skip_remote", "allow_root", "require_locked", "services"}, "policy")
     mode = _str(p, "mode", "any", "policy")
     if mode not in _MODES:
         raise ConfigError("policy.mode must be 'any' or 'all'")
@@ -175,6 +176,7 @@ def parse_config(data: dict[str, Any]) -> Config:
         mode=mode,
         skip_remote=_bool(p, "skip_remote", True, "policy"),
         allow_root=_bool(p, "allow_root", False, "policy"),
+        require_locked=_bool(p, "require_locked", True, "policy"),
         services=dict(services),
     )
 
