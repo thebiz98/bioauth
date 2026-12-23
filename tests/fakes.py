@@ -116,6 +116,28 @@ class FakeEmbedder:
         return Embedding(v / n if n else v, self.model_id)
 
 
+class FakeLiveness:
+    """LivenessChecker returning scripted scores (the last repeats). An Exception item is raised.
+
+    `calls` records, per `score()`, the samples received (frames as given, so copy-sensitive tests can
+    inspect them); `on_score` runs at the start of each call."""
+
+    def __init__(self, scores: Sequence[float | Exception] = (1.0,), on_score=None):  # noqa: ANN001
+        self.scores = list(scores)
+        self.on_score = on_score
+        self.calls: list[list[tuple[Frame, FaceBox]]] = []
+
+    def score(self, samples: Sequence[tuple[Frame, FaceBox]]) -> float:
+        i = min(len(self.calls), len(self.scores) - 1)
+        self.calls.append(list(samples))
+        if self.on_score is not None:
+            self.on_score()
+        v = self.scores[i]
+        if isinstance(v, Exception):
+            raise v
+        return v
+
+
 class FakeModality:
     """Modality with a fixed `result`. If `delay` > 0 it sleeps in small steps, returning
     CANCELLED when `cancel` is set or TIMEOUT when `req.deadline` passes. Records `calls`."""

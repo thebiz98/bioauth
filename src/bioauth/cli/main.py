@@ -146,6 +146,9 @@ def _fmt(v: object, spec: str = ".2f") -> str:
 def _print_frame(info: dict) -> None:
     """One diagnostic line per frame: numbers and the rejecting gate only."""
     gate = info.get("gate")
+    if gate == "liveness":
+        print(f"liveness check live={_fmt(info.get('liveness'))}")
+        return
     verdict = f"score={_fmt(info.get('score'))}" if gate is None else f"rejected={gate}"
     print(
         f"frame yaw={_fmt(info.get('yaw'), '+.2f')} pitch={_fmt(info.get('pitch'))} "
@@ -161,6 +164,13 @@ def _cmd_test(args, env, cfg: Config) -> int:  # noqa: ANN001
     print(f"policy: {'allow' if ok else 'deny'} ({reason}) for service={service!r} user={user}")
     if service and cfg.policy.services.get(service) == "lockscreen_only":
         print("note: lockscreen_only reads your real session state")
+    lv = cfg.face.liveness
+    if not cfg.face.enabled:
+        pass
+    elif lv.enabled:
+        print(f"liveness: on (threshold {lv.threshold:.2f}, {lv.frames} frames, {lv.max_failures} tries)")
+    else:
+        print("liveness: OFF (photos can unlock)")
     modalities = registry.build_modalities(cfg)
     if args.frames:
         for m in modalities:

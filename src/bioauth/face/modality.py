@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -30,6 +31,8 @@ class FaceModality:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         on_frame: Callable[[dict], None] | None = None,
+        *,
+        liveness: Any = None,
     ):
         self.camera = camera
         self.detector = detector
@@ -40,6 +43,7 @@ class FaceModality:
         self.clock = clock
         self.sleep = sleep
         self.on_frame = on_frame  # optional per-frame diagnostics hook (plain numbers only)
+        self.liveness = liveness  # required when face_cfg.liveness.enabled; checked in authenticate
 
     def is_available(self) -> bool:
         return True
@@ -55,6 +59,8 @@ class FaceModality:
         return AuthResult(self.name, outcome, score, detail)
 
     def authenticate(self, req: AuthRequest, cancel: threading.Event) -> AuthResult:
+        if self.face_cfg.liveness.enabled and self.liveness is None:
+            return self._r(Outcome.ERROR, detail="liveness checker missing")
         try:
             tpl = self.store.load(req.user)
             if tpl is None:
@@ -85,14 +91,22 @@ class FaceModality:
 
     def _loop(self, tpl: Any, req: AuthRequest, cancel: threading.Event) -> AuthResult:
         cfg = self.face_cfg
+        lv = cfg.liveness
+        need = max(cfg.consecutive_matches, lv.frames) if lv.enabled else cfg.consecutive_matches
         streak = 0
+        samples: list[tuple[Any, Any]] = []  # (frame copy, face) of the current streak, newest last
+        failures = 0
+        live: float | None = None
         best: float | None = None
         last_face = self.clock()
         n = dict.fromkeys(("frames", "dark", "noface", "multi", "small", "pose", "scored"), 0)
 
         def detail() -> str:
             b = f"{best:.2f}" if best is not None else "-"
-            return " ".join(f"{k}={v}" for k, v in n.items()) + f" best={b}"
+            out = " ".join(f"{k}={v}" for k, v in n.items()) + f" best={b}"
+            if lv.enabled:
+                out += f" live={live:.2f}" if live is not None else " live=-"
+            return out
 
         while not cancel.is_set() and self.clock() < req.deadline:
             frame = self.camera.read()
@@ -107,6 +121,7 @@ class FaceModality:
             faces = self.detector.detect(frame)
             if len(faces) != 1:
                 streak = 0
+                samples.clear()
                 n["noface" if not faces else "multi"] += 1
                 self._emit(gate="noface" if not faces else "multi")
                 if self.clock() - last_face > self.general_cfg.no_face_abort_seconds:
@@ -123,11 +138,13 @@ class FaceModality:
             }
             if ratio < cfg.min_face_ratio:
                 streak = 0
+                samples.clear()
                 n["small"] += 1
                 self._emit(gate="small", **info)
                 continue
             if not is_frontal(pose, cfg.max_yaw, cfg.pitch_min, cfg.pitch_max):
                 streak = 0
+                samples.clear()
                 n["pose"] += 1
                 self._emit(gate="pose", **info)
                 continue
@@ -138,9 +155,37 @@ class FaceModality:
             n["scored"] += 1
             self._emit(gate=None, score=s, **info)
             best = s if best is None else max(best, s)
-            streak = streak + 1 if s >= cfg.match_threshold else 0
-            if streak >= cfg.consecutive_matches:
+            if s >= cfg.match_threshold:
+                streak += 1
+                if lv.enabled:
+                    samples.append((frame.copy(), face))  # the camera may reuse its buffer
+                    del samples[: -lv.frames]
+            else:
+                streak = 0
+                samples.clear()
+            if streak < need:
+                continue
+            if not lv.enabled:
                 return self._r(Outcome.MATCH, s, detail())
+            try:
+                raw = self.liveness.score(list(samples))
+                live = math.nan if isinstance(raw, str | bytes) else float(raw)  # "0.99" is not a score
+            except Exception as e:
+                return self._r(Outcome.ERROR, s, f"liveness error: {type(e).__name__}")
+            if not math.isfinite(live) or not 0.0 <= live <= 1.0:
+                return self._r(Outcome.ERROR, s, "liveness score invalid")
+            self._emit(gate="liveness", liveness=live)
+            if live >= lv.threshold:
+                if cancel.is_set():
+                    return self._r(Outcome.CANCELLED)
+                if self.clock() >= req.deadline:
+                    return self._r(Outcome.TIMEOUT, best, detail())
+                return self._r(Outcome.MATCH, s, detail())
+            failures += 1
+            streak = 0
+            samples.clear()
+            if failures >= lv.max_failures:
+                return self._r(Outcome.NO_MATCH, best, "spoof suspected " + detail())
         if cancel.is_set():
             return self._r(Outcome.CANCELLED)
         return self._r(Outcome.TIMEOUT, best, detail())

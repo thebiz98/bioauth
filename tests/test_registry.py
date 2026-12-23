@@ -20,7 +20,7 @@ def test_resolve_builtin_uses_dotted_target(monkeypatch):
 
 def test_builtins_match_lld():
     assert registry.BUILTINS["store"] == {"file": "bioauth.storage.file_store:FileTemplateStore"}
-    assert set(registry.BUILTINS) == {"camera", "detector", "embedder", "store", "fingerprint"}
+    assert set(registry.BUILTINS) == {"camera", "detector", "embedder", "liveness", "store", "fingerprint"}
 
 
 @pytest.mark.parametrize(
@@ -62,3 +62,36 @@ def test_build_modalities_fingerprint_only(monkeypatch):
     cfg = parse_config({"face": {"enabled": False}, "fingerprint": {"enabled": True}})
     mods = registry.build_modalities(cfg)
     assert len(mods) == 1 and isinstance(mods[0], Dummy)
+
+
+def test_liveness_builtin_and_custom_type():
+    assert registry.BUILTINS["liveness"] == {
+        "minifasnet": "bioauth.face.liveness_minifasnet:MiniFASNetLiveness"
+    }
+    assert registry.resolve("liveness", "collections:OrderedDict").__name__ == "OrderedDict"
+
+
+def _wire(monkeypatch, liveness_cfg):
+    built = []
+
+    class Dummy:
+        def __init__(self, **kw):
+            self.kw = kw
+
+    def fake_build(kind, cfg):
+        built.append(kind)
+        return (kind, cfg.type)
+
+    monkeypatch.setattr(registry, "build", fake_build)
+    return built, registry.build_modalities(parse_config({"face": {"liveness": liveness_cfg}}))
+
+
+def test_build_modalities_wires_liveness(monkeypatch):
+    built, mods = _wire(monkeypatch, {})
+    assert "liveness" in built and mods[0].liveness == ("liveness", "minifasnet")
+    assert mods[0].face_cfg.liveness.enabled
+
+
+def test_build_modalities_liveness_disabled(monkeypatch):
+    built, mods = _wire(monkeypatch, {"enabled": False})
+    assert "liveness" not in built and mods[0].liveness is None

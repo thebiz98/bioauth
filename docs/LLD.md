@@ -14,7 +14,8 @@ bioauth/
 ├── config/config.example.toml
 ├── docs/HLD.md  docs/LLD.md  docs/RECOVERY.md
 ├── scripts/install.sh  uninstall.sh  fetch_models.sh
-├── models/models.sha256      # weights (*.onnx) are gitignored and fetched
+├── models/models.sha256      # pinned hashes of all four models; weights (*.onnx) are gitignored and fetched
+├── models/README.md
 ├── src/bioauth/
 │   ├── core/
 │   │   ├── types.py          # dataclasses + enums
@@ -28,11 +29,13 @@ bioauth/
 │   │   ├── modality.py       # FaceModality
 │   │   ├── enroll.py         # enrollment flow
 │   │   ├── matcher.py        # cosine scoring
+│   │   ├── pose.py           # head pose and face size from landmarks
 │   │   ├── quality.py        # brightness / blur checks
 │   │   ├── camera_opencv.py  # OpenCVCamera
 │   │   ├── camera_replay.py  # ReplaySource (images/video → frames; tests & demos)
 │   │   ├── detector_yunet.py # YuNetDetector (cv2.FaceDetectorYN)
-│   │   └── embedder_sface.py # SFaceEmbedder (cv2.FaceRecognizerSF)
+│   │   ├── embedder_sface.py # SFaceEmbedder (cv2.FaceRecognizerSF)
+│   │   └── liveness_minifasnet.py # MiniFASNetLiveness (two ONNX nets, cv2.dnn)
 │   ├── fingerprint/
 │   │   └── fprintd.py        # FprintdModality (D-Bus via jeepney, imported lazily)
 │   ├── storage/
@@ -41,13 +44,15 @@ bioauth/
 │       ├── main.py           # `bioauth` command
 │       ├── pam_entry.py      # `bioauth-pam` command
 │       ├── doctor.py         # hardware/system detection
+│       ├── logsetup.py       # syslog logging
 │       └── pam_config.py     # safe editing of /etc/pam.d files
 ├── tests/
-│   ├── fakes.py              # FakeCamera, FakeDetector, FakeEmbedder, FakeModality, MemoryStore
-│   ├── test_orchestrator.py  test_matcher.py  test_policy.py  test_config.py
-│   ├── test_face_modality.py test_store.py    test_pam_config.py
-│   └── data/                 # synthetic / public-domain images only; data/private/ is gitignored
-├── .github/workflows/ci.yml  # ruff + pytest (fakes only); model tests opt-in via marker
+│   ├── fakes.py              # FakeCamera, FakeDetector, FakeEmbedder, FakeLiveness, FakeModality, MemoryStore, FakeClock
+│   ├── test_<module>.py      # one file per module (orchestrator, policy, config, registry, face_modality, store,
+│   │                         #   pam_config, pam_entry, liveness_minifasnet, doctor, cli, scripts, ...)
+│   ├── test_models.py        # opt-in (-m models), needs the downloaded models
+│   └── data/private/         # gitignored; real images never go in git
+├── .github/workflows/ci.yml  # ruff + pytest (fakes only) on Python 3.11/3.12; shell syntax check and shellcheck
 └── local-docs/               # gitignored: maintainer's machine notes
 ```
 
@@ -110,6 +115,9 @@ class FaceEmbedder(Protocol):
     model_id: str                        # e.g. "sface-2021dec"; templates are bound to it
     def embed(self, frame: Frame, face: FaceBox) -> Embedding: ...
 
+class LivenessChecker(Protocol):
+    def score(self, samples: Sequence[tuple[Frame, FaceBox]]) -> float: ...   # 1.0 = live, 0.0 = fake
+
 class TemplateStore(Protocol):
     def load(self, user: str) -> FaceTemplateSet | None: ...
     def save(self, tpl: FaceTemplateSet) -> None: ...
@@ -139,10 +147,29 @@ Entry points catch `Exception` as a last resort. Everything maps to exit 1.
   always uses the root-owned default and refuses a config that isn't root-owned or is group/world-writable).
 - Parsed with `tomllib` into frozen dataclasses: `GeneralCfg`, `PolicyCfg`, `FaceCfg`, `FingerprintCfg`, plus
   `ComponentCfg(type: str, options: dict)` for every pluggable component.
-- Validation: unknown top-level keys → `ConfigError`. Thresholds and timeouts are range-checked.
-  Policy rule values ∈ {`allow`, `lockscreen_only`}.
-- `[face]` gate keys: `match_threshold` (default 0.50, in (0, 1)), `max_yaw` (0.15, in (0, 1]), `pitch_min` (0.35) and
-  `pitch_max` (0.75), each in (0, 1) with `pitch_min < pitch_max`, and `min_face_ratio` (0.25, in (0, 1)).
+- Validation: unknown keys in any section, or a top-level key other than `general`, `policy`, `face`, `fingerprint`
+  → `ConfigError`. Wrong types (including a bool where a number is expected) and out-of-range values → `ConfigError`.
+- `[general]`: `timeout_seconds` (4.0, in (0, 30]), `no_face_abort_seconds` (2.0, in (0, `timeout_seconds`]),
+  `log_level` (`info`; `debug`, `info`, `warning`, `error`).
+- `[policy]`: `mode` (`any`; `any` or `all`), `skip_remote` (true), `allow_root` (false), `require_locked` (true),
+  and `[policy.services]` mapping a PAM service to a rule in {`allow`, `lockscreen_only`}. A service not listed is disabled.
+- `[face]`: `enabled` (true), `match_threshold` (0.50, in (0, 1)), `consecutive_matches` (2, in [1, 20]),
+  `min_brightness` (40, in [0, 255]), `max_yaw` (0.15, in (0, 1]), `pitch_min` (0.35) and `pitch_max` (0.75), each in
+  (0, 1) with `pitch_min < pitch_max`, and `min_face_ratio` (0.25, in (0, 1)).
+- Components `[face.camera]`, `[face.detector]`, `[face.embedder]`, `[face.store]`, `[face.liveness]` and
+  `[fingerprint]` are `ComponentCfg`: `type` plus constructor options. An absent section uses the built-in default
+  (`opencv`, `yunet`, `sface`, `file`, `minifasnet`, `fprintd`); a present section must have a string `type`. The
+  default camera has no `devices`, so set `devices` in `[face.camera]`. Built-in options: `opencv`: `devices`, `width`
+  (640), `height` (480), `warmup_frames` (5), `open_timeout` (1.5), `fourcc` ("MJPG"); `replay`: `path`, `loop`
+  (false); `yunet`: `model`, `min_score` (0.8), `nms_threshold` (0.3), `top_k` (50); `sface`: `model`; `file`: `root`
+  (`/var/lib/bioauth`); `minifasnet`: `model_v1se`, `model_v2`.
+- `[fingerprint]`: `enabled` (false) and, if present, a component (`type`, default `fprintd`).
+- `[face.liveness]` (`LivenessCfg`): `enabled` (true), `threshold` (0.95, in (0, 1)), `frames` (5, in [1, 20]),
+  `max_failures` (2, in [1, 10]), and a component (`type`, default `minifasnet`, plus options `model_v1se` and
+  `model_v2`, default paths under `/opt/bioauth/models`). The section may be absent: liveness is then on with these
+  defaults. Only an explicit `enabled = false` turns it off. `type` may be `module:Class`; the other keys are passed
+  to its constructor. Other keys without a `type` are an error; with `type = "minifasnet"` missing model paths take
+  the defaults.
 - Example: see `config/config.example.toml`.
 
 ## 6. Registry — `core/registry.py`
@@ -153,6 +180,7 @@ BUILTINS = {
                "replay": "bioauth.face.camera_replay:ReplaySource"},
   "detector": {"yunet":  "bioauth.face.detector_yunet:YuNetDetector"},
   "embedder": {"sface":  "bioauth.face.embedder_sface:SFaceEmbedder"},
+  "liveness": {"minifasnet": "bioauth.face.liveness_minifasnet:MiniFASNetLiveness"},
   "store":    {"file":   "bioauth.storage.file_store:FileTemplateStore"},
   "fingerprint": {"fprintd": "bioauth.fingerprint.fprintd:FprintdModality"},
 }
@@ -198,15 +226,17 @@ def check(ctx: PamContext, cfg: PolicyCfg) -> tuple[bool, str]:
 ```
 
 Checks run in this order, and the first failure returns `(False, reason)`:
-1. `pam_type == "auth"`.
+1. `pam_type == "auth"`, and the user name is not empty.
 2. The user exists (`pwd.getpwnam`). Root is refused unless `allow_root`.
 3. `ctx.service in cfg.services`.
-4. `skip_remote` and `rhost` non-empty → deny.
-5. Rule `lockscreen_only`: `loginctl list-sessions --output=json` is used to find the user's sessions (matched by uid and
-   name). For each, one `loginctl show-session <id> -p Class -p Type -p Remote -p State -p LockedHint` call must
+4. `skip_remote` and `rhost` non-empty → deny (any value, even localhost).
+5. Rule `lockscreen_only`: `list_sessions()` runs `loginctl list-sessions --json=short --no-pager` and, if that fails
+   or does not print a JSON list, `loginctl list-sessions --output=json --no-pager` (newer systemd needs `--json`;
+   older releases only know `--output=json`). It finds the user's sessions (matched by uid or name). For each, one `loginctl show-session <id> -p Class -p Type -p Remote -p State -p LockedHint` call must
    show `Class=user`, `State` not `closing`, `Type` in {`x11`, `wayland`, `mir`}, `Remote=no` and, when
    `policy.require_locked` is true (default), `LockedHint=yes`. A session whose `show-session` fails is skipped.
-   Reasons: `no graphical session`, `session not locked`, `loginctl unavailable` (loginctl failed or bad JSON).
+   Reasons: `no graphical session`, `session not locked`, `loginctl unavailable` (neither variant gave JSON, or loginctl failed). Each reason is
+   prefixed `lockscreen_only: ` in the decision.
    Anything but a qualifying session → deny. There is no `/run/systemd/users/<uid>` fallback: it cannot tell a graphical
    session from a TTY one. A TTY or SSH login therefore no longer lets the GDM login screen accept a face.
 6. Allow.
@@ -216,16 +246,26 @@ Checks run in this order, and the first failure returns `(False, reason)`:
 ### OpenCVCamera — `face/camera_opencv.py`
 `__init__(devices: list[str], width=640, height=480, warmup_frames=5, open_timeout=1.5, fourcc="MJPG")`.
 `open()` tries each device in order with `cv2.VideoCapture(path, cv2.CAP_V4L2)`. The first one that delivers a frame
-within `open_timeout` wins. If none does → `DeviceUnavailable`. Grayscale/IR frames are converted to BGR. `close()` releases the device.
+within `open_timeout` wins. If none does → `DeviceUnavailable`. After opening it reads and discards `warmup_frames` frames. Grayscale/IR frames are converted to BGR. `close()` releases the device.
+
+### ReplaySource — `face/camera_replay.py`
+`__init__(path, loop=False)`. `path` is a directory of images (sorted by name) or a video file; `read()` returns `None` at the end unless `loop`. A missing path or empty folder → `DeviceUnavailable`. For tests and offline evaluation.
 
 ### YuNetDetector / SFaceEmbedder
-- YuNet: `cv2.FaceDetectorYN.create(model, "", (w, h), score_threshold=min_score)`. Calls `setInputSize` per frame size.
+- YuNet: `__init__(model, min_score=0.8, nms_threshold=0.3, top_k=50)`; a missing file is a `ConfigError`. `cv2.FaceDetectorYN.create(model, "", (w, h), score_threshold=min_score, ...)`. Calls `setInputSize` per frame size.
 - SFace: `cv2.FaceRecognizerSF.create(model, "")`. `alignCrop(frame, face_row)` → `feature()` → L2-normalise.
   `model_id = "sface-2021dec"`.
 
+### MiniFASNetLiveness — `face/liveness_minifasnet.py`
+`__init__(model_v1se, model_v2)`; a missing file is a `ConfigError`. Nets load lazily with `cv2.dnn.readNet`. Per
+sample, each net sees a wide crop around the face (V1SE 4.0x, V2 2.7x) resized to 80x80. The "real" probability is the
+softmax of the net output; the lower of the two nets is the frame score and `score()` returns the mean over the
+samples. Models: MiniFASNetV1SE and MiniFASNetV2 (Apache-2.0; Silent-Face-Anti-Spoofing, ONNX export by
+yakhyo/face-anti-spoofing), fetched and hash-checked by `scripts/fetch_models.sh`.
+
 ### Matcher — `face/matcher.py`
 `best_score(e: Embedding, tpl: FaceTemplateSet) -> float` = max cosine similarity over enrolled vectors.
-Config default threshold 0.50 (SFace reference 0.363; stricter, since frontal matches score 0.65+ and a head turned well away still reached 0.42).
+Config default threshold 0.50 (SFace reference 0.363; stricter, because a head turned away can still score above the reference).
 
 ### Pose and size — `face/pose.py` (pure numpy)
 YuNet landmark rows: right eye (image left), left eye, nose, right mouth corner, left mouth corner. The eye vector is
@@ -241,13 +281,13 @@ This is head pose only, not gaze.
 
 ### FaceModality.authenticate — `face/modality.py`
 ```
+if liveness enabled but no checker built → ERROR("liveness checker missing")
 tpl = store.load(user)
-if tpl is None or tpl.model_id != embedder.model_id → UNAVAILABLE("not enrolled / re-enroll")
-open camera (DeviceUnavailable → UNAVAILABLE)
-discard warmup_frames
+if tpl is None or tpl.model_id != embedder.model_id → UNAVAILABLE("not enrolled" / "model changed, re-enroll")
+open camera (DeviceUnavailable → UNAVAILABLE; this also discards warmup_frames)
 streak = 0 ; last_face = now
 loop while not cancel and now < deadline:
-    f = read() ; if None or too_dark(f): continue
+    f = read() ; if None: continue ; if too_dark(f): dark += 1 ; continue       # keeps the streak
     faces = detect(f)
     if len(faces) != 1:
         streak = 0
@@ -256,30 +296,38 @@ loop while not cancel and now < deadline:
     last_face = now
     if face_ratio < min_face_ratio:        streak = 0 ; small += 1 ; continue    # size gate
     if not is_frontal(pose(faces[0])):     streak = 0 ; pose += 1  ; continue    # pose gate
-    s = best_score(embed(f, faces[0]), tpl)
+    s = best_score(embed(f, faces[0]), tpl)                  # dimension mismatch → ERROR("embedding mismatch")
     best = max(best, s)
-    streak = streak + 1 if s >= threshold else 0
-    if streak >= consecutive_matches: return MATCH(score=s)
+    if s >= threshold: streak += 1 ; keep (frame copy, face) in samples (last `liveness.frames`)
+    else: streak = 0 ; samples.clear()
+    if streak < max(consecutive_matches, liveness.frames): continue      # liveness off: consecutive_matches only
+    if liveness off: return MATCH(score=s)
+    live = liveness.score(samples)                      # exception, NaN or outside 0..1 → ERROR (password)
+    if live >= liveness.threshold: return MATCH(score=s)   # unless cancelled or past the deadline
+    failures += 1 ; streak = 0 ; samples.clear()          # start over with fresh frames
+    if failures >= max_failures: return NO_MATCH("spoof suspected")
 return CANCELLED if cancel else TIMEOUT(score=best)
 finally: camera.close()
 ```
-Gated frames still refresh `last_face`, so a present but turned face does not trigger the "no face" abort. Counters
-`frames dark noface multi small pose scored` and the best score are returned as `detail` (integers and one float) on
+No or several faces, a small face, a bad pose or a low match score clear the sample list, so every scored frame also
+matched the user. The number of frames needed is the larger of `consecutive_matches` and `liveness.frames`.
+Dark frames do not reset the streak. Gated frames still refresh `last_face`, so a present but turned face does not trigger the "no face" abort. Counters
+`frames dark noface multi small pose scored` and the best score are returned as `detail` (integers, one float, and `live=<score>` or `live=-` when liveness is enabled) on
 MATCH, TIMEOUT and the "no face" NO_MATCH, with `score=best`. An optional `on_frame(dict)` hook receives plain numbers
-per frame (`gate`, `yaw`, `pitch`, `face_ratio`, `score`) and powers `bioauth test --frames`; errors in it are ignored.
+per frame (`gate`, `yaw`, `pitch`, `face_ratio`, `score`, and a `liveness` event with the liveness score) and powers `bioauth test --frames`; errors in it are ignored. Any unexpected exception becomes ERROR with the exception name.
 
 ### Enrollment — `face/enroll.py`
-`enroll(user, n=8, add=False)`: capture loop with gates (exactly one face, not too dark, not blurry). Waits ≥ 0.3 s
-between samples to get pose variety. Applies the size gate and the pose gate with the pose limits loosened 1.5x. Rejects near-duplicates (cosine > 0.95 to an accepted sample). Prompts on the terminal
+`enroll(user, n=8, add=False)`: capture loop with gates (exactly one face, not too dark, not blurry (Laplacian variance ≥ 30)). Waits ≥ 0.3 s
+between samples to get pose variety. Gives up after 60 s (`EnrollmentError`). Applies the size gate and the pose gate with the pose limits loosened 1.5x. Rejects near-duplicates (cosine > 0.95 to an accepted sample). Prompts on the terminal
 (slight movements only, such as "raise your chin a little"). Saves a `FaceTemplateSet`. `add=True` appends to the existing set if the `model_id` matches.
 
 ## 10. FileTemplateStore — `storage/file_store.py`
 
 - Layout: `<root>/<user>/face.npz` (array `embeddings`, float32) and `<root>/<user>/face.json`
   (`model_id`, `format_version`, `created`).
-- Username validated against `^[a-z_][a-z0-9_-]{0,31}\$?$`, which blocks path traversal.
+- Username validated against `^[a-z_][a-z0-9_.-]{0,31}$` (and not `.` or `..`), which blocks path traversal.
 - Write: dir 0700, write `*.tmp` 0600 → `fsync` → `os.replace`. Root-owned.
-- Load: refuse files not owned by root or writable by group/others. `np.load(..., allow_pickle=False)`.
+- Load: refuse a root directory that is not a real directory, not root-owned or group/world-writable, and user dirs or files that are symlinks, not owned by root or accessible by group/others. `np.load(..., allow_pickle=False)`.
   Unknown `format_version` → `TemplateError`.
 
 ## 11. FprintdModality — `fingerprint/fprintd.py`
@@ -303,49 +351,103 @@ finally: VerifyStop (ignore errors); Release
 ### `bioauth-pam` — `cli/pam_entry.py`
 ```
 ctx = PamContext from env (PAM_USER, PAM_SERVICE, PAM_TYPE, PAM_RHOST, PAM_TTY)
+PATH = fixed safe value ; umask 077 ; alarm(15)         # backstop until the config is read
 setup syslog logging
-signal.alarm(int(cfg.general.timeout_seconds) + 2)     # hard backstop
 try:
-    cfg = load_config(DEFAULT_PATH, require_root_owned=True)
+    cfg = load_config(DEFAULT_PATH, require_root_owned=True)     # file and its directory must be root-owned, not writable
+    signal.alarm(int(cfg.general.timeout_seconds) + 2)     # hard backstop; SIGALRM → os._exit(1)
     ok, reason = policy.check(ctx, cfg.policy) ; if not ok: log; exit 1
     req = AuthRequest(ctx.user, ctx.service, monotonic() + cfg.general.timeout_seconds)
     r = orchestrator.run(build_modalities(cfg), req, cfg.policy.mode)
     log(r) ; exit 0 if r.outcome is MATCH else 1
 except BaseException: log ; exit 1
+# entry(): flushes logs, then os._exit(code) so worker threads cannot delay the exit
 ```
 
 ### `bioauth` CLI — `cli/main.py` (argparse)
+Global option: `--config FILE` (or `BIOAUTH_CONFIG`) for the CLI only. Exit codes: 0 ok, 1 failure/no match, 2 error
+(`BioauthError`, printed as `error: ...`). `--user` defaults to `SUDO_USER`, else the current user.
+
 | Command | Root | Notes |
 |---|---|---|
 | `enroll face [--user U] [--add]` | yes | Defaults to `SUDO_USER` |
 | `enroll finger [--user U]` | yes | Runs `fprintd-enroll U` |
 | `list` | yes | Enrolled modalities per user |
 | `remove face [--user U]` | yes | |
-| `test [--user U] [--service S] [--frames]` | yes | Full pipeline without PAM. Prints policy decision, scores, detail counters, timings. `--frames` prints one line per frame: yaw, pitch, face_ratio, score or rejecting gate |
-| `doctor [--write-config]` | no (write needs root) | Cameras, fprintd devices, PAM services, DM/DE, permissions, models |
-| `pam enable/disable/status <service> \| --all` | yes | See below |
+| `test [--user U] [--service S] [--frames]` | yes | Full pipeline without PAM. `--service` defaults to the first service in the config. Prints the policy decision, the liveness setting (`on` with threshold/frames/tries, or `OFF`), each modality's availability and the result with score, detail counters and ms. `--frames` prints one line per frame: yaw, pitch, face_ratio, score or rejecting gate, and a `liveness check live=...` line per scored round |
+| `doctor [--write-config] [--force]` | no (write needs root) | Python/OpenCV versions, tools (python, venv, curl/wget, sha256sum, loginctl, pamtester, v4l2-ctl, fprintd), the user's login sessions (Class, Type, Remote, State, LockedHint), cameras under `/dev/v4l/by-id`, the four models with checksum status, fprintd and jeepney, display-manager services and whether bioauth is enabled, config presence/permissions/parse, liveness state (a clear WARNING if disabled), template store permissions. `--write-config` writes the config (root, atomic, 0644) and refuses to overwrite without `--force`; it includes `[face.liveness]`, the cameras found (or a placeholder) and the display-manager services as `lockscreen_only` |
+| `pam enable <service>` | yes | See below |
+| `pam disable <service> \| --all` | yes | `--all` disables every service that has a bioauth block |
+| `pam status <service> \| --all` | no | `--all` lists enabled services |
 
 ### PAM file editing — `cli/pam_config.py`
 - Only edits `/etc/pam.d/<service>`, never `common-*`.
-- Inserts, before the first `auth` line:
+- Inserts the block immediately before `@include common-auth` when present, otherwise before the first `auth` line
+  (no `auth` line → error):
   ```
   # >>> bioauth
   auth [success=done default=ignore] pam_exec.so quiet <prefix>/venv/bin/bioauth-pam
   # <<< bioauth
   ```
-- Writes `<file>.bioauth.bak` the first time. The write is atomic (tmp + `os.replace`) and preserves mode/owner.
+- Refuses symlinks, invalid service names and a `bioauth-pam` that is not a root-owned regular file. Writes `<file>.bioauth.bak` the first time. The write is atomic (tmp + `os.replace`) and preserves mode/owner.
 - Idempotent: `enable` on an already-enabled file is a no-op. `disable` removes only the marked block.
 - `doctor` warns on Debian-family systems that `pam-auth-update` manages `common-*`, which we leave alone.
+
+### Failure table
+
+Every row ends in the password prompt (exit 1).
+
+| Situation | Result |
+|---|---|
+| Policy denies (service not enabled, remote, root, not locked, unknown user) | exit 1 before any modality runs; reason in the log |
+| Config missing, unreadable, invalid, or not root-owned / group- or world-writable (also its directory) | exit 1 |
+| Not enrolled, or enrolled with another embedder model | face UNAVAILABLE |
+| Camera missing or busy | face UNAVAILABLE |
+| Template unreadable or unsafe permissions | face UNAVAILABLE |
+| No usable face for `no_face_abort_seconds` | NO_MATCH ("no face") |
+| No match before the deadline | TIMEOUT with counters |
+| Embedding dimension mismatch, any unexpected exception | ERROR |
+| Modality raises or returns a wrong type | ERROR (orchestrator) |
+| Deadline plus 0.5 s grace passes | orchestrator TIMEOUT |
+| Hard alarm (`timeout_seconds` + 2 s, 15 s before the config is read) | process exits 1 |
+| Fingerprint: no fprintd device, jeepney missing, device busy | UNAVAILABLE |
+
+### Liveness failure table
+
+| Situation | Result | PAM outcome |
+|---|---|---|
+| Score below `threshold` | Start over with fresh frames; after `max_failures` rounds NO_MATCH ("spoof suspected") | password |
+| Liveness model file missing | `ConfigError` when building the checker | password |
+| Checker raises | ERROR ("liveness error") | password |
+| Score is NaN or outside 0..1 | ERROR ("liveness score invalid") | password |
+| Enabled but no checker built | ERROR ("liveness checker missing") | password |
+| Deadline or cancel after a pass | TIMEOUT / CANCELLED, not MATCH | password |
+| `enabled = false` (explicit only) | Layer skipped; `doctor` warns | match as before |
+
+### Scripts — `scripts/`
+- `install.sh [--with-fingerprint]` (root): checks for python3 ≥ 3.11 with venv, `sha256sum`, `loginctl`, `curl` or `wget`
+  (not needed if the checkout's models already verify) and, with the flag, fprintd; lists everything missing and
+  changes nothing. Then builds a fresh venv in `$PREFIX/venv` (default `/opt/bioauth`) from a private copy of the
+  sources, keeping the old venv until the new one works (restored on failure). It copies the verified models (or runs
+  `fetch_models.sh`), makes the tree root-owned and not group/world-writable, creates `/etc/bioauth` and
+  `/var/lib/bioauth` (0700) if missing without touching their contents, and links `bioauth` into `/usr/local/sbin`.
+  Re-running it is the upgrade path: the venv is tied to the Python version, config and templates are kept.
+- `fetch_models.sh [DEST]`: downloads the four models, verifies each against `models/models.sha256`, and installs
+  them only if all match.
+- `uninstall.sh [--purge]` (root): runs `bioauth pam disable --all` first and stops if it fails, removes the prefix
+  and the link; `--purge` also deletes `/etc/bioauth` and `/var/lib/bioauth`.
 
 ## 13. Logging
 
 stdlib `logging` → `SysLogHandler("/dev/log")`, ident `bioauth`. One line per attempt:
-`service=… user=… decision=… modality=… outcome=… score=0.52 detail=frames=38_dark=0_noface=2_multi=0_small=4_pose=21_scored=11_best=0.43 ms=840` (`detail` cleaned, at most 160 chars). Never embeddings, images or env dumps.
+`service=… user=… decision=… modality=… outcome=… score=0.52 detail=frames=38_dark=0_noface=2_multi=0_small=4_pose=21_scored=11_best=0.43_live=0.98 ms=840` (`detail` cleaned, at most 160 chars; `live=` appears only when liveness is enabled). Never embeddings, images or env dumps.
 
 ## 14. Testing strategy
 
 | Level | What | Needs |
 |---|---|---|
 | Unit (CI) | orchestrator (first-wins, all, cancel, timeout), matcher, policy matrix, config validation, `module:Class` resolution, store permissions/atomicity/username validation, PAM file editing on temp copies | Nothing (fakes) |
-| Model (opt-in, `-m models`) | YuNet+SFace on `tests/data` via ReplaySource | Downloaded models |
+| Liveness (CI) | modality flow with a fake `LivenessChecker` (pass, low score, retries, errors, NaN, disabled), config defaults and validation, MiniFASNet preprocessing with fake nets | Nothing (fakes) |
+| Installer (CI) | `sh -n` on scripts, model list pinned and fetched, fetch refuses a bad hash (fake curl), installer wants a download tool unless all pinned models verify, doctor reports model files and liveness state | Nothing |
+| Model (opt-in, `-m models`) | YuNet on a blank frame, SFace embedding, MiniFASNet loads and scores in 0..1, a missing model is a `ConfigError` | Downloaded models |
 | Manual | `bioauth test`, `pamtester` on a throwaway service, fallback with the camera unplugged/busy/not enrolled | Hardware, root |

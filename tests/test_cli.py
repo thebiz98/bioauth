@@ -86,3 +86,33 @@ def test_env_config_override_cli(tmp_path):
 def test_validate_user_used():
     with pytest.raises(TemplateError):
         cli.validate_user("Bad Name")
+
+
+def _run_test_cmd(monkeypatch, capsys, face):
+    import argparse
+
+    from bioauth.core.config import parse_config
+    from bioauth.core.types import AuthResult, Outcome
+    from tests.fakes import FakeModality
+
+    cfg = parse_config({"face": face, "policy": {"allow_root": True}})
+    result = AuthResult("face", Outcome.NO_MATCH, None, "spoof suspected live=0.10")
+    monkeypatch.setattr(cli.registry, "build_modalities", lambda c: [FakeModality("face", result=result)])
+    args = argparse.Namespace(user="alice", service="", frames=False)
+    assert cli._cmd_test(args, {}, cfg) == cli.EXIT_FAIL
+    return capsys.readouterr().out
+
+
+def test_test_cmd_prints_liveness_on(monkeypatch, capsys):
+    out = _run_test_cmd(monkeypatch, capsys, {"liveness": {"threshold": 0.9}})
+    assert "liveness: on (threshold 0.90" in out and "live=0.10" in out
+
+
+def test_test_cmd_prints_liveness_off(monkeypatch, capsys):
+    out = _run_test_cmd(monkeypatch, capsys, {"liveness": {"enabled": False}})
+    assert "liveness: OFF (photos can unlock)" in out
+
+
+def test_print_frame_liveness(capsys):
+    cli._print_frame({"gate": "liveness", "liveness": 0.987})
+    assert "live=0.99" in capsys.readouterr().out

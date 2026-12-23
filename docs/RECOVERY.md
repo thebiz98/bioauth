@@ -37,5 +37,7 @@ Edit `/etc/pam.d/<service>` as root and delete the lines between and including `
 
 1. Create a throwaway service: `/etc/pam.d/bioauth-test` containing only the bioauth line followed by
    `auth required pam_deny.so`.
-2. `sudo pamtester bioauth-test <user> authenticate`
-3. Only after this works, enable bioauth on a real service.
+2. Add `bioauth-test = "allow"` under `[policy.services]` in `/etc/bioauth/config.toml` (a service that is not listed is
+   ignored). Use a normal user, because root is refused by default.
+3. `sudo pamtester bioauth-test <user> authenticate`
+4. Only after this works, remove the test rule and enable bioauth on a real service.

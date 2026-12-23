@@ -46,10 +46,10 @@ have sha256sum || add_missing "sha256sum (coreutils)"
 have loginctl || add_missing "loginctl (systemd)"
 
 # Models already verified in the checkout need no download tool (read-only check).
+# The model list is whatever models.sha256 pins; `sha256sum -c` fails if any listed file is missing,
+# so a checkout with only some of the models falls through to the download.
 models_ok=0
 if [ -f "$MODELS_SRC/models.sha256" ] \
-    && [ -f "$MODELS_SRC/face_detection_yunet_2023mar.onnx" ] \
-    && [ -f "$MODELS_SRC/face_recognition_sface_2021dec.onnx" ] \
     && have sha256sum \
     && (cd "$MODELS_SRC" && sha256sum -c models.sha256 >/dev/null 2>&1); then
     models_ok=1
@@ -114,7 +114,9 @@ rm -rf "$PREFIX/venv.old"
 mkdir -p "$PREFIX/models"
 cp "$MODELS_SRC/models.sha256" "$PREFIX/models/models.sha256"
 if [ "$models_ok" = "1" ]; then
-    cp "$MODELS_SRC/face_detection_yunet_2023mar.onnx" "$MODELS_SRC/face_recognition_sface_2021dec.onnx" "$PREFIX/models/"
+    for name in $(awk '{ sub(/^\*/, "", $2); print $2 }' "$MODELS_SRC/models.sha256"); do
+        cp "$MODELS_SRC/$name" "$PREFIX/models/$name"
+    done
     echo "models copied from checkout (checksums verified)"
 else
     "$ROOT/scripts/fetch_models.sh" "$PREFIX/models"

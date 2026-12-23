@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Protocol, TypeVar
 
@@ -37,6 +37,17 @@ class FaceEmbedder(Protocol):
     model_id: str  # e.g. "sface-2021dec"; templates are bound to it
 
     def embed(self, frame: Frame, face: FaceBox) -> Embedding: ...
+
+
+class LivenessChecker(Protocol):
+    """Tells a live face from a photo or a screen. Runs on the same frames that matched the user."""
+
+    def score(self, samples: Sequence[tuple[Frame, FaceBox]]) -> float:
+        """How real the face looks, 0.0 (fake) to 1.0 (live), over a short series, oldest first.
+
+        May raise: an exception, NaN or a value outside [0, 1] never unlocks.
+        """
+        ...
 
 
 class TemplateStore(Protocol):
