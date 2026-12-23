@@ -11,17 +11,25 @@ from typing import Any
 
 import numpy as np
 
-from bioauth.core.errors import BioauthError, DeviceUnavailable
+from bioauth.core.errors import DeviceUnavailable
 from bioauth.core.types import FaceBox, FaceTemplateSet, Frame
 from bioauth.face.matcher import cosine
 from bioauth.face.pose import FacePose, estimate_pose, face_ratio, is_frontal
 from bioauth.face.quality import too_blurry, too_dark
+from bioauth.face.samples import (
+    BATCH,
+    MAX_SAMPLES,
+    SAME_PERSON_MIN,
+    EnrollmentError,
+    check_batch,
+    merge,
+    require_room,
+)
 
 # Laplacian variance of a face crop; sharp 640x480 webcam faces are typically well above this.
 DEFAULT_MIN_BLUR_VAR = 30.0
 DUPLICATE_COSINE = 0.95
 RELAXED_DUPLICATE_COSINE = 0.985
-SAME_PERSON_MIN = 0.363  # SFace's published verification threshold
 
 HOLD_SECONDS = 1.0
 HOLD_GRACE = 0.25  # leaving the target for no longer than this does not restart the hold
@@ -53,10 +61,6 @@ STEPS = (
     Step("back", "move back a little"),
     Step("smile", "look straight and smile"),  # a smile can't be detected: neutral pose plus hold
 )
-
-
-class EnrollmentError(BioauthError):
-    """Enrollment could not collect enough good samples."""
 
 
 @dataclass(frozen=True)
@@ -108,7 +112,7 @@ class EnrollSession:
         *,
         limits: EnrollLimits,
         existing: Sequence[np.ndarray] = (),
-        n: int = 8,
+        n: int = BATCH,
     ):
         self.detector = detector
         self.embedder = embedder
@@ -260,21 +264,23 @@ def enroll(
     embedder: Any,
     store: Any,
     limits: EnrollLimits | None = None,
-    n: int = 8,
+    n: int = BATCH,
     add: bool = False,
     timeout: float = 120,
     prompt: Callable[[str], Any] = print,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Any] = time.sleep,
 ) -> FaceTemplateSet:
-    """Run an `EnrollSession` on the camera; save only if all `n` samples were collected."""
+    """Run an `EnrollSession` on the camera; save only if all `n` samples were collected.
+
+    With `add` the new batch joins the existing set under the sample cap (`face/samples.py`)."""
     existing = store.load(user) if add else None
-    old: list = []
+    if existing is not None and existing.model_id != embedder.model_id:
+        prompt("Existing template uses a different model; starting fresh.")
+        existing = None
     if existing is not None:
-        if existing.model_id == embedder.model_id:
-            old = list(existing.embeddings)
-        else:
-            prompt("Existing template uses a different model; starting fresh.")
+        require_room(existing, n)  # before the user poses for nothing
+    old = [] if existing is None else existing.embeddings
     session = EnrollSession(detector, embedder, limits=limits or EnrollLimits(), existing=old, n=n)
     deadline = clock() + timeout
     shown_step, shown_hint = -1, ""
@@ -305,11 +311,10 @@ def enroll(
     except DeviceUnavailable as e:
         raise EnrollmentError("camera unavailable") from e
 
-    tpl = FaceTemplateSet(
-        user=user,
-        model_id=session.model_id,
-        embeddings=old + session.vectors,
-        created=datetime.now(UTC),
-    )
+    batch = check_batch(session.vectors, session.model_id, embedder.model_id, existing, size=n)
+    tpl = merge(existing, batch, user=user, model_id=session.model_id, now=datetime.now(UTC))
     store.save(tpl)
+    dropped = len(old) + len(batch) - len(tpl.embeddings)
+    if dropped:
+        prompt(f"Sample limit of {MAX_SAMPLES} reached: dropped the oldest added samples ({dropped}).")
     return tpl

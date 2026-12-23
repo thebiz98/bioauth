@@ -372,3 +372,45 @@ def test_camera_failure():
 def test_cli_loop_passes_limits():
     with pytest.raises(EnrollmentError):
         run(n=2, limits=EnrollLimits(min_face_ratio=0.9), timeout=5)
+
+
+def stored(n, batches=None):
+    """A template of `n` copies of the enrolled person."""
+    v = vec(0).astype(np.float32)
+    return FaceTemplateSet("u", "fake-model", [v] * n, None, batches=batches or [])
+
+
+def test_new_enrollment_is_one_batch():
+    tpl, *_ = run(VECS[:2], n=2)
+    assert tpl.batches == [2]
+
+
+def test_add_over_the_cap_drops_oldest_and_says_so():
+    store = MemoryStore()
+    store.save(stored(24, [20, 2, 2]))
+    tpl, _, _, msgs = run(VECS[1:3], n=2, store=store, add=True)
+    assert tpl.batches == [20, 2, 2] and len(tpl.embeddings) == 24
+    assert any("dropped" in m and "(2)" in m for m in msgs)
+
+
+def test_add_without_drop_is_quiet():
+    store = MemoryStore()
+    store.save(stored(16))
+    tpl, _, _, msgs = run(VECS[1:3], n=2, store=store, add=True)
+    assert tpl.batches == [16, 2] and not any("dropped" in m for m in msgs)
+
+
+def test_add_without_room_fails_before_the_camera():
+    store = MemoryStore()
+    store.save(old := stored(17))
+    cam = FakeCamera()
+    with pytest.raises(EnrollmentError, match="enroll again"):
+        enroll("u", camera=cam, detector=FakeDetector(), embedder=FakeEmbedder(), store=store, add=True)
+    assert cam.open_calls == 0 and store.load("u") is old
+
+
+def test_full_base_can_still_be_replaced():
+    store = MemoryStore()
+    store.save(stored(24))
+    tpl, *_ = run(VECS[:2], n=2, store=store)
+    assert tpl.batches == [2]

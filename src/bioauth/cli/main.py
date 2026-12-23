@@ -124,7 +124,11 @@ def _cmd_list(cfg: Config) -> int:
         except BioauthError as e:
             print(f"{u}: face: UNREADABLE ({e})")
             continue
-        print(f"{u}: face: {len(tpl.embeddings)} samples, model {tpl.model_id}" if tpl else f"{u}: none")
+        if tpl is None:
+            print(f"{u}: none")
+            continue
+        parts = f" ({' + '.join(map(str, tpl.batches))})" if len(tpl.batches) > 1 else ""
+        print(f"{u}: face: {len(tpl.embeddings)} samples{parts}, model {tpl.model_id}")
     return EXIT_OK
 
 

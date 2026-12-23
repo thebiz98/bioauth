@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from bioauth.core.errors import TemplateError
-from bioauth.core.types import FaceTemplateSet
+from bioauth.core.types import FaceTemplateSet, normalize_batches
 
 FORMAT_VERSION = 1
 _USER_RE = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
@@ -55,6 +55,7 @@ class FileTemplateStore:
                 "format_version": FORMAT_VERSION,
                 "created": tpl.created.isoformat(),
                 "user": tpl.user,
+                "batches": normalize_batches(tpl.batches, len(arr)),
             }
             self._write(d / _NPZ, lambda f: np.savez(f, embeddings=arr))
             self._write(d / _JSON, lambda f: f.write(json.dumps(meta).encode()))
@@ -149,6 +150,8 @@ class FileTemplateStore:
                 embeddings=[row.copy() for row in arr],
                 created=created,
                 format_version=FORMAT_VERSION,
+                # Optional; the two files are replaced one at a time, so a stale list is not an error.
+                batches=meta.get("batches"),
             )
         except TemplateError:
             raise

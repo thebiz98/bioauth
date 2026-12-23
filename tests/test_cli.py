@@ -116,3 +116,23 @@ def test_test_cmd_prints_liveness_off(monkeypatch, capsys):
 def test_print_frame_liveness(capsys):
     cli._print_frame({"gate": "liveness", "liveness": 0.987})
     assert "live=0.99" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "batches,shown", [([], "16 samples, model m"), ([8, 8], "16 samples (8 + 8), model m")]
+)
+def test_list_shows_batches(monkeypatch, capsys, batches, shown):
+    from datetime import UTC, datetime
+
+    import numpy as np
+
+    from bioauth.core.config import parse_config
+    from bioauth.core.types import FaceTemplateSet
+    from tests.fakes import MemoryStore
+
+    store = MemoryStore()
+    store.save(FaceTemplateSet("alice", "m", [np.ones(2)] * 16, datetime.now(UTC), batches=batches))
+    monkeypatch.setattr(cli.registry, "build", lambda *a: store)
+    monkeypatch.setattr(cli, "_store_users", lambda cfg: ["alice"])
+    assert cli._cmd_list(parse_config({})) == 0
+    assert shown in capsys.readouterr().out
