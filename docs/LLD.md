@@ -168,7 +168,7 @@ Entry points catch `Exception` as a last resort. Everything maps to exit 1.
   and `[policy.services]` mapping a PAM service to a rule in {`allow`, `lockscreen_only`}. A service not listed is disabled.
 - `[face]`: `enabled` (true), `match_threshold` (0.50, in (0, 1)), `consecutive_matches` (2, in [1, 20]),
   `min_brightness` (40, in [0, 255]), `max_yaw` (0.15, in (0, 1]), `pitch_min` (0.35) and `pitch_max` (0.75), each in
-  (0, 1) with `pitch_min < pitch_max`, and `min_face_ratio` (0.25, in (0, 1)).
+  (0, 1) with `pitch_min < pitch_max`, and `min_face_ratio` (0.20, in (0, 1)).
 - Components `[face.camera]`, `[face.detector]`, `[face.embedder]`, `[face.store]`, `[face.liveness]` and
   `[fingerprint]` are `ComponentCfg`: `type` plus constructor options. An absent section uses the built-in default
   (`opencv`, `yunet`, `sface`, `file`, `minifasnet`, `fprintd`); a present section must have a string `type`. The
@@ -473,10 +473,10 @@ EnrollUpdate(faces, step, total, title, hint, hold, state, captured, done)
   yaw, pitch and face ratio. Later targets are offsets from it. Signs follow the raw (unmirrored) image: turning to
   the user's own left raises `yaw`; chin up lowers `pitch`.
 - All samples must stay inside the loosened unlock pose limits (`POSE_LOOSEN`) and above `min_face_ratio`.
-- A pose must be held for `HOLD_SECONDS` = 1.0; gaps up to 0.25 s do not reset it. The sample is the frame that completes
-  the hold.
+- A pose must be held for `HOLD_SECONDS` = 1.0; gaps up to 0.25 s do not reset it, and neither do slow
+  frames (less than 1 s apart) with nothing off target in between. The sample is the frame that completes the hold.
 - It cannot get stuck: after `RELAX_AFTER` = 12 s on one step, any pose inside the limits counts, and the near-duplicate
-  limit goes from 0.95 to 0.985. The caller owns the overall timeout.
+  limit goes from 0.95 to 0.985 and only looks at the new samples. The caller owns the overall timeout.
 - Every sample after the first needs cosine ≥ `SAME_PERSON_MIN` = 0.363 (SFace's published threshold) to the first. When
   adding, the first sample must also reach it against an existing one.
 - Several faces: state `multiple`, the hold resets.
@@ -569,7 +569,7 @@ Unknown commands, and missing, extra or wrongly typed arguments, are errors.
 ## 14. Logging
 
 stdlib `logging` → `SysLogHandler("/dev/log")`, ident `bioauth`. One line per attempt:
-`service=… user=… decision=… modality=… outcome=… score=0.52 detail=frames=38_dark=0_noface=2_multi=0_small=4_pose=21_scored=11_best=0.43_live=0.98 ms=840` (`detail` cleaned, at most 160 chars; `live=` appears only when liveness is enabled). Never embeddings, images or env dumps.
+`service=… user=… decision=… modality=… outcome=… score=0.52 detail="frames=38 dark=0 noface=2 multi=0 small=4 pose=21 scored=11 best=0.43 live=0.98" ms=840` (`detail` is quoted with its spaces kept; double quotes, backslashes and control characters in it are replaced; at most 160 chars; `live=` appears only when liveness is enabled). Never embeddings, images or env dumps.
 
 ## 15. Testing strategy
 

@@ -50,6 +50,7 @@ def main(
     ctx = PamContext("", "", "", "", "")
     try:
         os.environ["PATH"] = SAFE_PATH
+        os.environ["OPENCV_LOG_LEVEL"] = "ERROR"  # read when cv2 is first imported, in build()
         os.umask(0o077)
         arm(PRE_CONFIG_ALARM)
         ctx = PamContext.from_env(env if env is not None else os.environ)

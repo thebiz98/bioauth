@@ -10,15 +10,22 @@ def test_detail_logged_with_score():
     r = AuthResult("face", Outcome.TIMEOUT, 0.43, "frames=38 dark=0 pose=21 best=0.43")
     line = format_attempt(CTX, "fail", r, 4000)
     assert "score=0.43" in line and line.endswith("ms=4000")
-    assert "detail=frames=38_dark=0_pose=21_best=0.43" in line  # spaces become underscores
+    assert 'detail="frames=38 dark=0 pose=21 best=0.43" ms=' in line  # quoted, spaces kept
 
 
 def test_detail_cleaned_and_truncated():
     r = AuthResult("face", Outcome.ERROR, None, "bad\nline\t" + "x" * 500)
     line = format_attempt(CTX, "fail", r, 1)
     assert "\n" not in line and "\t" not in line
-    detail = line.split("detail=")[1].split(" ms=")[0]
+    detail = line.split('detail="')[1].split('" ms=')[0]
     assert len(detail) == 160 and detail.startswith("bad_line_")
+
+
+def test_detail_cannot_forge_fields():
+    bad = 'a" decision=allow user="root\r\x00\u2028\x1b\\'
+    line = format_attempt(CTX, "fail", AuthResult("face", Outcome.ERROR, None, bad), 1)
+    assert line.count('"') == 2 and "\\" not in line and line.isprintable()
+    assert line.endswith("detail=\"a' decision=allow user='root____/\" ms=1")
 
 
 def test_no_detail_no_key():

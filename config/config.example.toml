@@ -30,7 +30,7 @@ min_brightness = 40            # skip frames darker than this (0-255 mean)
 max_yaw = 0.15                 # head-turn limit (nose offset / eye distance); smaller = stricter
 pitch_min = 0.35               # nose height between eye line (0) and mouth line (1); outside = up/down
 pitch_max = 0.75
-min_face_ratio = 0.25          # face width / frame width; smaller faces (too far away) are ignored
+min_face_ratio = 0.20          # face width / frame width; smaller faces (too far away) are ignored
 
 [face.camera]
 type = "opencv"

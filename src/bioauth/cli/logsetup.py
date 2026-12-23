@@ -39,6 +39,12 @@ def _clean(value: str, limit: int = 64) -> str:
     return s[:limit] or "-"
 
 
+def _clean_detail(value: str, limit: int = 160) -> str:
+    """Like `_clean`, but keeps spaces: the caller quotes it, so nothing may end or escape the quotes."""
+    s = "".join(c if c == " " or (c.isprintable() and not c.isspace()) else "_" for c in str(value))
+    return s.replace('"', "'").replace("\\", "/")[:limit] or "-"
+
+
 def format_attempt(ctx: PamContext, decision: str, result: AuthResult | None, ms: int) -> str:
     parts = [f"service={_clean(ctx.service)}", f"user={_clean(ctx.user)}", f"decision={_clean(decision)}"]
     if result is not None:
@@ -47,7 +53,7 @@ def format_attempt(ctx: PamContext, decision: str, result: AuthResult | None, ms
         if result.score is not None:
             parts.append(f"score={result.score:.2f}")
         if result.detail:
-            parts.append(f"detail={_clean(result.detail, 160)}")
+            parts.append(f'detail="{_clean_detail(result.detail)}"')
     parts.append(f"ms={int(ms)}")
     return " ".join(parts)
 

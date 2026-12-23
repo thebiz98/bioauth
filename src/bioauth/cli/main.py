@@ -91,7 +91,7 @@ def _store_users(cfg: Config) -> list[str]:
 
 
 def _cmd_enroll_face(args, env, cfg: Config) -> int:  # noqa: ANN001
-    from bioauth.face.enroll import enroll
+    from bioauth.face.enroll import EnrollLimits, enroll
 
     user = validate_user(args.user or default_user(env))
     tpl = enroll(
@@ -101,11 +101,7 @@ def _cmd_enroll_face(args, env, cfg: Config) -> int:  # noqa: ANN001
         embedder=registry.build("embedder", cfg.face.embedder),
         store=registry.build("store", cfg.face.store),
         add=args.add,
-        min_brightness=cfg.face.min_brightness,
-        max_yaw=cfg.face.max_yaw,
-        pitch_min=cfg.face.pitch_min,
-        pitch_max=cfg.face.pitch_max,
-        min_face_ratio=cfg.face.min_face_ratio,
+        limits=EnrollLimits.from_face_cfg(cfg.face),
         prompt=print,
     )
     print(f"enrolled {len(tpl.embeddings)} samples for {user}")
@@ -224,6 +220,8 @@ def main(
     geteuid: Callable[[], int] = os.geteuid,
     doctor_fn: Callable[..., int] = doctor.run_doctor,
 ) -> int:
+    # Before anything imports cv2: keep its warnings off the terminal.
+    os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
     env = os.environ if env is None else env
     args = build_parser().parse_args(argv)
     try:
