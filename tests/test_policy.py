@@ -176,3 +176,24 @@ def test_from_env():
     )
     assert c == PamContext("alice", "sudo", "auth", "", "/dev/tty1")
     assert PamContext.from_env({}) == PamContext("", "", "", "", "")
+
+
+def versioned_run(new_systemd):
+    """Fake loginctl that understands only one JSON flag, like real systemd releases."""
+    table = "SESSION  UID USER  SEAT  CLASS\n      2 1000 alice seat0 user\n"
+    rows = json.dumps([entry()])
+
+    def run(cmd, **kw):
+        if cmd[1] == "show-session":
+            return SimpleNamespace(returncode=0, stdout="".join(f"{k}={v}\n" for k, v in GOOD.items()))
+        if "--json=short" in cmd:
+            return SimpleNamespace(returncode=0 if new_systemd else 1, stdout=rows if new_systemd else "")
+        # --output=json: newer systemd ignores it for list-sessions and prints the table.
+        return SimpleNamespace(returncode=0, stdout=table if new_systemd else rows)
+
+    return run
+
+
+def test_list_sessions_new_and_old_systemd():
+    for new in (True, False):
+        assert has_locked_graphical_session("alice", 1000, run=versioned_run(new)) == (True, "ok")
