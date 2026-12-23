@@ -13,10 +13,10 @@ from typing import Any
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QImage
 
-from bioauth.core.config import Config
+from bioauth.core.config import Config, FaceCfg
 from bioauth.face.samples import BATCH
 from bioauth.gui.camera_view import BoxView, CameraView, ViewInfo
-from bioauth.gui.enroll_panel import EnrollPanel, explain, sentence
+from bioauth.gui.enroll_panel import EnrollPanel, explain, sentence, summarise
 from bioauth.gui.primitives import ConfirmDialog
 from bioauth.gui.worker import TrialResult
 
@@ -32,7 +32,6 @@ _GATE_HINTS = {
     "multi": "one face only",
     "small": "move closer",
     "pose": "look straight at the camera",
-    "liveness": "checking it is really you",
 }
 
 
@@ -54,6 +53,7 @@ class Flow(QObject):
         super().__init__(parent)
         self.worker, self.client, self.view, self.panel, self.log = worker, client, view, panel, log
         self.state = "idle"
+        self._test_live: float | None = None  # last liveness score of the running test
         self.status: dict | None = None  # the helper's last `status`, None until authorised
         self.cfg: Config | None = None
         self.usable = False
@@ -440,6 +440,7 @@ class Flow(QObject):
             return
         self.release_timer.stop()
         self.state = "testing"
+        self._test_live = None
         self.client.request("test_unlock", self._on_test_result)
 
     def _release_timeout(self) -> None:
@@ -467,8 +468,21 @@ class Flow(QObject):
             return
         if image.isNull():
             return
-        state = "multiple" if len(boxes) > 1 else "waiting"
-        self.view.set_view(image, boxes, ViewInfo(_GATE_HINTS.get(data.get("gate"), ""), 0.0, state))
+        face = self.cfg.face if self.cfg is not None else FaceCfg()
+        match, live = (
+            v if isinstance(v, int | float) else None for v in (data.get("score"), data.get("liveness"))
+        )
+        if live is not None:
+            self._test_live = live  # scored once per round, so it stays up until the next one
+        info = ViewInfo(
+            _GATE_HINTS.get(data.get("gate"), ""),
+            state="multiple" if len(boxes) > 1 else "waiting",
+            liveness=self._test_live,
+            needs=face.liveness.threshold,
+            match=match,
+            match_needs=face.match_threshold,
+        )
+        self.view.set_view(image, boxes, info)
 
     def _on_test_result(self, data: dict | None, error: str) -> None:
         if self.state != "testing":
@@ -477,15 +491,16 @@ class Flow(QObject):
             self._end_test("error", "Test not run", sentence(error))
             return
         outcome, score = str(data.get("outcome")), data.get("score")
-        threshold = self.cfg.face.match_threshold if self.cfg is not None else 0.5
-        reason = explain(outcome, str(data.get("detail", "")), threshold)
-        shown = f" · score {score:.2f}" if isinstance(score, int | float) else ""
+        face, detail = (self.cfg.face if self.cfg is not None else FaceCfg()), str(data.get("detail", ""))
+        reason = explain(outcome, detail, face.match_threshold, face.liveness.threshold)
+        if isinstance(score, int | float):
+            reason = f"{summarise(outcome, score, detail, face)}. {reason}"
         if outcome == "cancelled":
             self._end_test("neutral", "Test cancelled", "")
         elif data.get("matched") is True:
-            self._end_test("ok", f"Match{shown}", reason)
+            self._end_test("ok", "Would unlock", reason)
         else:
-            self._end_test("error", f"No match{shown}", reason)
+            self._end_test("error", "Would not unlock", reason)
 
     def _end_test(self, kind: str, title: str, reason: str) -> None:
         self.away_timer.stop()

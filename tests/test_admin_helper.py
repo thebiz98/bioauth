@@ -362,6 +362,22 @@ def test_unlock_with_frames(env, start):
     assert base64.b64decode(d["jpeg"]).startswith(b"\xff\xd8")
 
 
+class Quick:
+    """A modality showing three frames at once, the last with a liveness score."""
+
+    def authenticate(self, req, cancel):
+        for live in (None, None, 0.61):
+            self.on_view(make_frame(128, 48, 64), [], {"score": 0.9, "liveness": live})
+        return AuthResult("face", Outcome.NO_MATCH)
+
+
+def test_a_liveness_score_is_never_dropped_by_the_frame_limit(env, start):
+    env.modality = Quick()
+    s = start()
+    s.answer(s.send("test_unlock"))
+    assert [f["data"]["liveness"] for f in s.frames] == [None, 0.61]
+
+
 class Slow:
     """A modality that waits for cancel, or ignores it like a hung camera."""
 

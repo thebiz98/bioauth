@@ -12,8 +12,9 @@ from PySide6.QtCore import QBuffer, QEvent, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 
+from bioauth.core.config import FaceCfg, LivenessCfg  # noqa: E402
 from bioauth.gui.camera_view import ViewInfo  # noqa: E402
-from bioauth.gui.enroll_panel import explain  # noqa: E402
+from bioauth.gui.enroll_panel import explain, summarise  # noqa: E402
 from bioauth.gui.window import MainWindow  # noqa: E402
 from bioauth.gui.worker import TrialResult  # noqa: E402
 from tests.gui_fakes import FakeClient, FakeWorker, System, status  # noqa: E402
@@ -219,10 +220,36 @@ def test_unlock_test_starts_only_after_the_camera_is_released(make) -> None:
     jpeg = base64.b64encode(bytes(buffer.data())).decode()
     r.client.frame.emit({"jpeg": jpeg, "boxes": [[2, 2, 10, 10, 0.9]], "gate": "small"})
     assert r.window.camera.label_text() == "Face 0.90 · move closer"
+    seen = {"jpeg": jpeg, "boxes": [[2, 2, 10, 10, 0.9]]}
+    r.client.frame.emit({**seen, "gate": "liveness", "score": 0.91, "liveness": 0.61})
+    assert r.window.camera.label_text() == "Match 0.91 · Liveness 0.61 (needs 0.95)"
+    r.client.frame.emit({**seen, "gate": None, "score": 0.42, "liveness": None})
+    assert r.window.camera.label_text() == "Match 0.42 · Liveness 0.61 (needs 0.95)"
     r.client.frame.emit({"jpeg": "!!", "boxes": []})  # ignored
 
-    r.client.answer("test_unlock", {"outcome": "match", "score": 0.71, "detail": "", "matched": True})
-    assert r.worker.camera_on and r.window.enroll_panel.pill.text().endswith("Match · score 0.71")
+    r.client.answer(
+        "test_unlock", {"outcome": "match", "score": 0.71, "detail": "live=0.98", "matched": True}
+    )
+    assert r.worker.camera_on and r.window.enroll_panel.pill.text().endswith("Would unlock")
+    assert "Match 0.71 ✓ · Liveness 0.98 ✓" in r.log()
+
+
+@pytest.mark.parametrize(
+    "outcome,score,detail,text",
+    [
+        ("no_match", 0.91, "spoof suspected live=0.61", "Match 0.91 ✓ · Liveness 0.61 ✗ (needs 0.95)"),
+        ("no_match", 0.91, "spoof suspected live=0.95", "Match 0.91 ✓ · Liveness 0.94 ✗ (needs 0.95)"),
+        ("timeout", 0.499, "best=0.50 live=-", "Match 0.49 ✗ (needs 0.50) · Liveness not checked"),
+        ("timeout", 0.8, "best=0.80 live=0.97", "Match 0.80 ✓ · Liveness 0.97 ✓"),
+    ],
+)
+def test_both_checks_are_summarised(outcome, score, detail, text) -> None:
+    assert summarise(outcome, score, detail, FaceCfg()) == text
+
+
+def test_summary_without_liveness() -> None:
+    cfg = FaceCfg(liveness=LivenessCfg(enabled=False))
+    assert summarise("match", 0.7, "best=0.70", cfg) == "Match 0.70 ✓"
 
 
 def test_leaving_cancels_a_test_and_waits_for_the_helper(make) -> None:
@@ -262,6 +289,7 @@ def test_dismissed_prompt_ends_the_test(make) -> None:
         ("timeout", "frames=30 dark=0 noface=0 multi=0 small=0 pose=2 scored=28 best=0.41", "enough like"),
         ("no_match", "spoof suspected frames=30 scored=30 best=0.80 live=0.10", "photo"),
         ("timeout", "frames=30 scored=30 best=0.80 live=0.40", "photo check"),
+        ("timeout", "frames=30 scored=30 best=0.80 live=0.97", "too late"),
         ("timeout", "frames=0 best=-", "no pictures"),
         ("unavailable", "not enrolled", "Enroll"),
         ("unavailable", "camera unavailable", "busy"),

@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from bioauth.core.config import ComponentCfg, Config  # noqa: E402
+from bioauth.core.config import ComponentCfg, Config, LivenessCfg  # noqa: E402
 from bioauth.gui import worker as worker_mod  # noqa: E402
 from bioauth.gui.worker import CameraWorker, Trial  # noqa: E402
 from tests.fakes import (  # noqa: E402
@@ -242,3 +242,37 @@ def test_trial_needs_consecutive_matches() -> None:
     assert trial.process(FRAME, [BOX]) is None and trial.process(FRAME, [BOX]) is None
     assert trial.process(FRAME, [BOX]).passed
     assert not Trial([np.array([1.0, 0.0])], "m", cfg, None, None).expired().passed
+
+
+def test_preview_reads_liveness_over_the_frames_of_an_unlock(rig) -> None:
+    r = rig(liveness=FakeLiveness([0.72]))
+    r.start()
+    wait(r.qapp, lambda: any(v[2].liveness is not None for v in r.got["view"]))
+    info = r.got["view"][-1][2]
+    assert (info.hint, info.liveness, info.needs) == ("", 0.72, 0.95)
+    assert r.got["view"][0][2].liveness is None  # not before there are enough frames
+    assert all(len(call) == 5 for call in r.parts["liveness"].calls)
+
+
+def test_preview_reading_ends_when_the_face_is_lost(rig) -> None:
+    r = rig(detector=FakeDetector([[BOX]] * 8 + [[]], repeat_last=True))
+    r.start()
+    views = r.until("view", 12)
+    assert any(v[2].liveness == 0.99 for v in views)
+    assert views[-1][2].liveness is None and views[-1][2].hint == "I can't see your face"
+
+
+@pytest.mark.parametrize("bad", [RuntimeError("x"), float("nan"), 1.5])
+def test_preview_goes_on_when_liveness_cannot_run(rig, bad) -> None:
+    r = rig(liveness=FakeLiveness([bad]))
+    r.start()
+    views = r.until("view", 12)
+    assert views[-1][2].hint == "the liveness check could not run" and views[-1][2].liveness is None
+    assert len(r.parts["liveness"].calls) == 1 and not r.got["camera_error"]
+
+
+def test_preview_without_liveness(rig) -> None:
+    face = dataclasses.replace(Config().face, liveness=LivenessCfg(enabled=False))
+    r = rig()
+    r.start(dataclasses.replace(Config(), face=face))
+    assert r.until("view", 10)[-1][2].liveness is None and r.parts["liveness"].calls == []

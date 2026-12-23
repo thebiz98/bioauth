@@ -8,6 +8,8 @@ from collections.abc import Collection
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
 
+from bioauth.core.config import FaceCfg
+from bioauth.gui.camera_view import below
 from bioauth.gui.primitives import (
     DangerButton,
     FlowLayout,
@@ -143,7 +145,32 @@ _REJECTS = {
 }
 
 
-def explain(outcome: str, detail: str, threshold: float) -> str:
+def _live(detail: str) -> float | None:
+    found = re.search(r"\blive=(\d+\.\d+)", detail)
+    return float(found[1]) if found else None
+
+
+def summarise(outcome: str, score: float, detail: str, cfg: FaceCfg) -> str:
+    """Both checks of a test unlock, e.g. `Match 0.91 ✓ · Liveness 0.61 ✗ (needs 0.95)`."""
+
+    def part(name: str, value: float, needs: float, passed: bool) -> str:
+        if passed:
+            return f"{name} {value:.2f} ✓"
+        # `detail` is already rounded, so a miss by a hair can arrive as exactly `needs`.
+        shown = below(value, needs) if value < needs else f"{needs - 0.01:.2f}"
+        return f"{name} {shown} ✗ (needs {needs:.2f})"
+
+    text = part("Match", score, cfg.match_threshold, score >= cfg.match_threshold)
+    if not cfg.liveness.enabled:
+        return text
+    live, needs = _live(detail), cfg.liveness.threshold
+    if live is None:
+        return f"{text} · Liveness not checked"
+    passed = outcome == "match" or (live >= needs and "spoof" not in detail)
+    return f"{text} · {part('Liveness', live, needs, passed)}"
+
+
+def explain(outcome: str, detail: str, threshold: float, live_needs: float = 0.95) -> str:
     """One plain sentence for the result of a test unlock (counters as in `FaceModality`)."""
     if outcome == "match":
         return "Face unlock would let you in."
@@ -173,6 +200,9 @@ def explain(outcome: str, detail: str, threshold: float) -> str:
     best = re.search(r"best=(\d+\.\d+)", detail)
     if best and float(best[1]) < threshold:
         return "Your face did not look enough like your saved samples. Adding samples may help."
-    if "live=" in detail and "live=-" not in detail:
+    live = _live(detail)
+    if live is not None and live >= live_needs:
+        return "Both checks passed, but too late. Try again."
+    if live is not None:
         return "Your face matched, but the photo check did not pass. Try with more light."
     return "Your face matched only briefly. Hold still and try again."

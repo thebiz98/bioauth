@@ -31,6 +31,15 @@ class ViewInfo:
     hint: str = ""
     hold: float = 0.0
     state: str = "idle"  # waiting | holding | captured | multiple | done | idle
+    liveness: float | None = None  # latest reading of the photo check, with the score it needs
+    needs: float = 0.0
+    match: float | None = None  # only known during a test unlock, like `liveness` with the score it needs
+    match_needs: float = 0.0
+
+
+def below(value: float, needs: float) -> str:
+    """Two decimals, rounded down when under `needs`, so a near miss never reads as a pass."""
+    return f"{math.floor(value * 100 + 1e-9) / 100 if value < needs else value:.2f}"
 
 
 def fit_rect(image_w: float, image_h: float, width: float, height: float) -> Rect:
@@ -177,8 +186,16 @@ class CameraView(QWidget):
             return ""
         if self._several():
             return "one face only"
-        text = f"Face {self._boxes[0].score:.2f}"
-        return f"{text} · {self._info.hint}" if self._info.hint else text
+        info = self._info
+        if info.match is None:
+            parts = [f"Face {self._boxes[0].score:.2f}"]
+        else:
+            parts = [f"Match {below(info.match, info.match_needs)}"]
+        if info.liveness is not None:
+            parts.append(f"Liveness {below(info.liveness, info.needs)} (needs {info.needs:.2f})")
+        if info.hint:
+            parts.append(info.hint)
+        return " · ".join(parts)
 
     def sizeHint(self) -> QSize:
         px = current_theme().metrics.type.body
@@ -190,6 +207,12 @@ class CameraView(QWidget):
 
     def _several(self) -> bool:
         return len(self._boxes) > 1 or self._info.state == "multiple"
+
+    def _warns(self) -> bool:
+        info = self._info
+        low_live = info.liveness is not None and info.liveness < info.needs
+        low_match = info.match is not None and info.match < info.match_needs
+        return self._several() or low_live or low_match
 
     def _set_flash(self, value: float) -> None:
         self._flash = value
@@ -214,7 +237,7 @@ class CameraView(QWidget):
         if not self._boxes:
             return
         rects = [map_box((b.x, b.y, b.w, b.h), self._image.width(), target) for b in self._boxes]
-        colour = QColor(DARK.warn if self._several() else DARK.success)
+        colour = QColor(DARK.warn if self._warns() else DARK.success)
         for rect in rects:
             self._paint_box(painter, rect, colour)
         self._paint_label(painter, max(rects, key=lambda r: r[2] * r[3]), colour)

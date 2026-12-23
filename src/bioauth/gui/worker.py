@@ -18,7 +18,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 from PySide6.QtGui import QImage
 
 from bioauth.core import registry
-from bioauth.core.config import ComponentCfg, Config
+from bioauth.core.config import ComponentCfg, Config, FaceCfg
 from bioauth.core.errors import BioauthError, DeviceUnavailable
 from bioauth.core.types import FaceBox, FaceTemplateSet, Frame
 from bioauth.face.enroll import EnrollLimits, EnrollSession
@@ -31,6 +31,7 @@ ENROLL_TIMEOUT = 120.0  # seconds with the camera on
 TRIAL_TIMEOUT = 8.0
 NO_FRAME_TIMEOUT = 3.0
 FRAME_INTERVAL = 1 / 30
+LIVENESS_INTERVAL = 0.5  # seconds between liveness readings in the preview
 _MODEL_KEYS = {"yunet": ("model",), "sface": ("model",), "minifasnet": ("model_v1se", "model_v2")}
 CAMERA_BUSY = "The camera is busy or missing. Close other apps that use it, then press Retry."
 
@@ -43,6 +44,22 @@ class TrialResult:
     score: float | None = None
     warning: str = ""
     reason: str = ""
+
+
+def gate_hint(frame: Frame, faces: list[FaceBox], cfg: FaceCfg) -> str:
+    """Why `FaceModality` would skip this frame, or "" if it is usable."""
+    if too_dark(frame, cfg.min_brightness):
+        return "too dark"
+    if not faces:
+        return "I can't see your face"
+    if len(faces) > 1:
+        return "one face only"
+    if face_ratio(faces[0], frame) < cfg.min_face_ratio:
+        return "move closer"
+    pose = estimate_pose(faces[0].landmarks)
+    if not is_frontal(pose, cfg.max_yaw, cfg.pitch_min, cfg.pitch_max):
+        return "look straight at the camera"
+    return ""
 
 
 class Trial:
@@ -68,7 +85,7 @@ class Trial:
     def process(self, frame: Frame, faces: list[FaceBox]) -> TrialResult | None:
         """The result once decided, else None."""
         cfg = self.cfg
-        self.hint = self._gate(frame, faces)
+        self.hint = gate_hint(frame, faces, cfg)
         if self.hint:
             return self._reset()
         score = best_score(self.embedder.embed(frame, faces[0]), self.template)
@@ -100,21 +117,6 @@ class Trial:
         )
         self._reset()
         return TrialResult(True, score, self.warning) if self.failures >= cfg.liveness.max_failures else None
-
-    def _gate(self, frame: Frame, faces: list[FaceBox]) -> str:
-        cfg = self.cfg
-        if too_dark(frame, cfg.min_brightness):
-            return "too dark"
-        if not faces:
-            return "I can't see your face"
-        if len(faces) > 1:
-            return "one face only"
-        if face_ratio(faces[0], frame) < cfg.min_face_ratio:
-            return "move closer"
-        pose = estimate_pose(faces[0].landmarks)
-        if not is_frontal(pose, cfg.max_yaw, cfg.pitch_min, cfg.pitch_max):
-            return "look straight at the camera"
-        return ""
 
     def _reset(self) -> None:
         self.streak = 0
@@ -184,6 +186,7 @@ class CameraWorker(QThread):
         self._active = 0.0  # seconds the current task has had the camera
         self._last: float | None = None
         self._last_frame = 0.0
+        self._reset_reading()
 
     # ------------------------------------------------------------ commands (any thread)
 
@@ -273,6 +276,7 @@ class CameraWorker(QThread):
         self._view_pending = False
         self._last_frame = self._clock()
         self._last = None
+        self._reset_reading()
 
     def _close_camera(self) -> None:
         camera, self._camera = self._camera, None
@@ -312,6 +316,7 @@ class CameraWorker(QThread):
     def _drop_task(self) -> None:
         self._session = self._trial = None
         self._active, self._last = 0.0, None
+        self._reset_reading()
 
     @staticmethod
     def _message(e: BaseException) -> str:
@@ -359,12 +364,37 @@ class CameraWorker(QThread):
         if self._view_pending:
             return
         cfg = self._cfg.face
-        if too_dark(frame, cfg.min_brightness):
-            self._send(frame, [], ViewInfo("too dark"))
-            return
-        faces = self._part("detector").detect(frame)
-        small = len(faces) == 1 and face_ratio(faces[0], frame) < cfg.min_face_ratio
-        self._send(frame, faces, ViewInfo("move closer" if small else ""))
+        faces = [] if too_dark(frame, cfg.min_brightness) else self._part("detector").detect(frame)
+        hint = gate_hint(frame, faces, cfg)
+        if hint:
+            self._live_samples.clear()
+            self._reading = None
+        elif cfg.liveness.enabled:
+            hint = self._read_liveness(frame, faces[0])
+        self._send(frame, faces, ViewInfo(hint, liveness=self._reading, needs=cfg.liveness.threshold))
+
+    def _reset_reading(self) -> None:
+        self._live_samples: list[tuple[Frame, FaceBox]] = []  # usable frames in a row, newest last
+        self._reading: float | None = None
+        self._next_reading = 0.0
+        self._live_broken = False
+
+    def _read_liveness(self, frame: Frame, face: FaceBox) -> str:
+        """Update the reading now and then, over as many frames as an unlock uses. A hint if it can't run."""
+        frames = self._cfg.face.liveness.frames
+        if not self._live_broken:
+            self._live_samples.append((frame.copy(), face))
+            del self._live_samples[:-frames]
+            now = self._clock()
+            if len(self._live_samples) == frames and now >= self._next_reading:
+                self._next_reading = now + LIVENESS_INTERVAL
+                try:
+                    live = float(self._part("liveness").score(list(self._live_samples)))
+                except Exception:  # only a display: the preview goes on without it
+                    live = math.nan
+                self._live_broken = not 0.0 <= live <= 1.0  # also true for NaN
+                self._reading = None if self._live_broken else live
+        return "the liveness check could not run" if self._live_broken else ""
 
     def _tick_enroll(self, frame: Frame) -> None:
         self._advance()
