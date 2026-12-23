@@ -22,6 +22,8 @@ The core never depends on specific hardware.
 | Face models | OpenCV YuNet (detector, MIT) + SFace (embedder, Apache-2.0), ONNX | No dlib build, permissive licenses, ~100 ms load |
 | Liveness | MiniFASNet V1SE + V2 (Apache-2.0), ONNX, on by default | Blocks ordinary photos with small models and no extra dependency; sits behind a `LivenessChecker` interface so IR or other checkers can replace it |
 | Fingerprint | fprintd over D-Bus | fprintd already abstracts sensor hardware; no extra driver layer |
+| Desktop window | Qt 6 (PySide6-Essentials), optional `[gui]` extra, installed by default | One toolkit for every desktop, follows light/dark and HiDPI; the unlock path never imports it |
+| Root actions from the window | `pkexec bioauth gui-helper`, a small helper with a fixed command list | A GUI must not run as root; the helper is small enough to review and test |
 | Default scope | Lock screen only | Biometric login doesn't unlock GNOME Keyring/KWallet, and RGB face is spoofable. sudo/polkit are opt-in |
 
 ## 3. Components
@@ -79,9 +81,15 @@ detector, embedder, liveness checker, template storage and modality. Everything 
 
 ## 5. Enrollment
 
-- `sudo bioauth enroll face [--user <user>] [--add]` captures several quality-checked frames (one face, not too dark,
-  not blurry, large enough, near frontal, not a near-duplicate) and stores **face embeddings only (no images)**,
-  tagged with the embedder's `model_id`. Changing the model forces re-enrollment.
+- `sudo bioauth enroll face [--user <user>] [--add]` and the desktop window share one guided session. It walks through
+  eight steps (straight, slight left, slight right, chin up, chin down, closer, back, smile), waits until you hold each
+  pose for about a second, and measures poses relative to your own neutral pose. Every sample is quality-checked (one
+  face, not too dark, not blurry, large enough, not a near-duplicate) and must resemble the first one, so a second
+  person cannot be enrolled by accident.
+- It stores **face embeddings only (no images)**, tagged with the embedder's `model_id`. Changing the model forces
+  re-enrollment.
+- Samples are kept in batches: the first enrollment is the base, `--add` appends a batch. At most 24 samples are kept;
+  when a new batch does not fit, the oldest *added* batch is dropped, never the base.
 - `bioauth enroll finger` hands off to `fprintd-enroll`. fprintd owns fingerprint templates.
 
 ## 6. Onboarding (using the scaffold on your machine)
@@ -128,6 +136,32 @@ detector, embedder, liveness checker, template storage and modality. Everything 
 - The pose gate estimates **head pose**, not where the eyes are looking. With YuNet's 5 landmarks, turning the head
   away is rejected, but looking sideways with the head straight is not.
 
-## 9. Future work
+## 9. Desktop window (`bioauth gui`)
+
+```
+ bioauth gui  (your user, Qt)                    bioauth gui-helper  (root, no Qt)
+   config editor, camera view, enrollment  ──►     fixed command list, JSON lines on stdin/stdout
+   doctor, messages                        ◄──     answers, and preview frames during Test unlock
+        opens without a password                   started by pkexec on the first protected action
+```
+
+- The window runs as the user. Reading the config, using the camera and running doctor need no root.
+- **Protected actions** (save config, save or remove samples, enrollment status, Test unlock, enable/disable) go to the
+  helper. polkit asks for an administrator password once per helper process. The helper takes the user only from
+  `PKEXEC_UID`, refuses root, checks every request itself and exits when the window closes or after 5 idle minutes.
+- The helper refuses to start if the config has `polkit-1 = "allow"`: a face could then approve changes to face unlock.
+- **Editable settings** are tuning values with safe lower limits. Settings that decide *who and what* can unlock (model
+  files, component types, store root, liveness on/off, policy rules) are shown read-only; change them in the file.
+- **Camera view:** a green box follows the detected face, with the detector's confidence and a hint. With several faces
+  every box turns amber and capture pauses. Frames are never saved or logged.
+- The window releases the camera whenever it loses focus or is hidden. Otherwise it would block face unlock on the
+  lock screen, because a camera has one user at a time.
+- The enable/disable switch covers display-manager services with the `lockscreen_only` rule only. Enabling needs a saved
+  enrollment. `sudo` and other services stay with the command line.
+- **Limits of this design:** the camera frames come from a process running as the user. Malware already running as that
+  user could wait for an approved helper and submit another face. Such malware can also read the typed password, so
+  this adds little new risk, but the prompt should only be approved when you opened it.
+
+## 10. Future work
 
 Eye-gaze check (needs an eye-landmark model), stronger liveness (blink/motion challenge, depth or IR checkers), optional daemon entry point, distro packages (.deb/AUR), more adapters.
