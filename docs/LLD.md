@@ -563,15 +563,52 @@ Unknown commands, and missing, extra or wrongly typed arguments, are errors.
   the venv's `bioauth` path and first argument `gui-helper`.
 
 ### Window — `gui/`
-- Two columns: config tabs on the left; camera, actions, progress, system card and messages on the right. Below 900 px
-  one column, camera first. System light/dark, sizes from tokens in device-independent pixels.
+`app.py` (process start), `window.py` (assembly, layout, config and service actions), `flow.py` (camera ownership,
+enroll, save and test steps), `config_panel.py`, `enroll_panel.py`, `system_panel.py`, `helper_client.py`,
+`worker.py`, plus `theme.py`, `primitives.py` and `camera_view.py`.
+- Two columns: config tabs on the left; camera, actions, progress, system card and messages on the right. Below
+  900 px (more with large fonts) one scrolling column, camera first. System light/dark, sizes from tokens in
+  device-independent pixels. Window size is not remembered.
+- `bioauth gui` refuses root and `--config`, and a session without a display (exit 2). Desktop file name
+  `org.bioauth.gui`. Ctrl+C closes the window.
 - `CameraView.set_view(image, boxes, info)`: mirrored preview, corner-bracket box, label `Face 0.93 · hint`, border
   filling with `hold`, flash on capture. Green for one usable face, amber for several. Box position is smoothed.
-- `CameraWorker` (QThread) owns camera and models. Modes: idle, preview, enroll, trial. After capture, the trial runs
-  the matcher and liveness on live frames against the new vectors. A failed match blocks saving; low liveness only warns.
-- The camera is released when the application is not active, when hidden or closed, and before `test_unlock`. The helper
-  then has the camera to itself; losing focus during a test cancels it.
-- Enabling the switch shows the recovery steps from `docs/RECOVERY.md` and asks for confirmation.
+
+**Helper client.** `HelperClient.request(cmd, on_done, **args)`; `on_done(data, "")` or `on_done(None, message)`.
+- `/usr/bin/pkexec /opt/bioauth/venv/bin/bioauth gui-helper`, both absolute, started on the first request with `/` as
+  working directory; requests wait for `ready`. Exit 126 or 127 before `ready` becomes a plain message.
+- Answers over 256 KiB or not understood end the helper. A helper that ends fails every waiting request once; the next
+  request starts a new one. Closing shuts its stdin and waits 1 s; a slower one is reaped after the window is gone.
+- One `QProcess` is restarted for each helper (deleting one with Python slots from its own signals crashes PySide).
+
+**Camera worker.** A `QThread` owning camera and models: `set_config`, `start_camera`, `stop_camera() -> ticket`
+(answered by `camera_released(ticket)`), `enroll`, `trial(vectors, model_id)`, `cancel_task`. Releasing the camera keeps
+the task. A new view is sent only after the last was shown, so frames are dropped, not queued. Task time (the 120 s
+enrollment limit, the 8 s trial) counts only with the camera on.
+- Trial: the unlock gates and `match_threshold` on consecutive frames, against the new vectors, then liveness. No match
+  in time blocks saving (*Try again* or *Discard*). Liveness below the threshold `max_failures` times, or failing to
+  run, warns and still allows saving. Nothing is saved until the user presses *Save*.
+- A missing model file is named. A camera that will not open, or gives no frame for 3 s, is released with *Retry*.
+
+**Flow.**
+- The camera is released when the application is not active, when hidden, minimised or closed, and before
+  `test_unlock`. Capturing is paused then and cancelled after 10 s away. Captured vectors survive losing focus (the
+  password prompt takes it) and a failed save.
+- *Enroll* and *Add samples* save with `add`, which is safe when the window does not know yet what is enrolled.
+  *Re-enroll* uses `replace` and, like *Remove*, asks first. The enrollment is shown after the first helper call.
+- Test unlock: `status` first, so the password prompt is over before the test starts; then release the camera, wait
+  for the acknowledgement (5 s at most), `test_unlock`. Losing focus sends `cancel`; the camera is reopened only after
+  the helper has answered. The result is one plain sentence made from `outcome` and the counters in `detail`.
+- Settings can't be saved or reloaded during capture, a test, saving or removing.
+
+**Settings.** The file is read once as the user with the root-ownership checks. Only changed keys are sent, with the
+hash of those bytes. A file value outside the window's limits is shown unclamped and not sent unless changed. *Reload
+file* drops unsaved edits. A missing or invalid config hides the editor and says how to create it; the switches and
+doctor keep working.
+
+**System card.** A switch for each display-manager PAM file present; its state is read from the file, and it moves only
+after the helper confirms. Turning on shows the recovery steps from `docs/RECOVERY.md` and asks for confirmation; it
+needs the `lockscreen_only` rule and, if known, an enrollment. Turning off asks nothing.
 
 ### Window and helper failure table
 

@@ -159,7 +159,7 @@ QPushButton[variant="danger"] {{ color: {p.danger}; border-color: {p.danger}; }}
 QPushButton[variant="danger"]:hover {{ background: {p.danger}; color: {p.on_danger}; }}
 QPushButton[variant="danger"]:focus {{ border-color: {p.text}; }}
 QPushButton:disabled, QPushButton[variant="primary"]:disabled, QPushButton[variant="danger"]:disabled {{
-    background: {p.surface_alt}; color: {p.text_muted}; border: 2px dashed {p.border}; }}
+    background: {p.surface_alt}; color: {p.text_muted}; border: 2px solid {p.border}; }}
 
 QLabel[pill] {{ font-size: {t.caption}px; font-weight: 600; padding: {s.xs}px {s.m}px;
     border-radius: {r.m}px; }}
@@ -168,10 +168,14 @@ QLabel[pill="ok"] {{ background: {p.success_bg}; color: {p.success}; }}
 QLabel[pill="warn"] {{ background: {p.warn_bg}; color: {p.warn}; }}
 QLabel[pill="error"] {{ background: {p.danger_bg}; color: {p.danger}; }}
 
+QProgressBar {{ background: {p.surface_alt}; border: none; border-radius: {s.xs}px; max-height: {s.s}px; }}
+QProgressBar::chunk {{ background: {p.accent}; border-radius: {s.xs}px; }}
+
 QPlainTextEdit {{ background: {p.surface}; color: {p.text}; border: 2px solid {p.border};
     border-radius: {r.m}px; padding: {s.xs}px; }}
 QPlainTextEdit:focus {{ border-color: {p.accent}; }}
 
+QTabBar {{ qproperty-drawBase: 0; }}
 QTabWidget::pane {{ border: none; border-top: 1px solid {p.border}; }}
 QTabBar::tab {{ background: transparent; color: {p.text_muted}; padding: {s.s}px {s.m}px;
     border: 2px solid transparent; border-bottom: 3px solid transparent; }}
