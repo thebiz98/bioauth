@@ -564,8 +564,8 @@ Unknown commands, and missing, extra or wrongly typed arguments, are errors.
   ends the session; preview frames are dropped while the pipe is full.
 - The protocol uses a private copy of stdout; fd 1 points at stderr, so stray prints cannot corrupt it. The window must
   drain stderr.
-- Frame events: the frame as a JPEG at most 320 px wide (base64), at most 10 per second, face boxes in the scaled
-  coordinates, score and gate. They use a separate `FaceModality.on_view` hook; `on_frame` stays numbers only.
+- Frame events: the frame as a JPEG at most 320 px wide (base64), at most 10 per second plus any with a
+  liveness score, face boxes in the scaled coordinates, score and gate. They use a separate `FaceModality.on_view` hook; `on_frame` stays numbers only.
   Data: `{"jpeg", "w", "h", "boxes": [[x, y, w, h, score]], "gate", "score", "liveness"}`.
 - Each change is logged to syslog (`gui-helper user=… action=… result=…`), never vectors, frames or config values.
 - polkit action `org.bioauth.gui-helper`: `allow_any` and `allow_inactive` = `no`, `allow_active` = `auth_admin`, bound to
@@ -580,8 +580,9 @@ enroll, save and test steps), `config_panel.py`, `enroll_panel.py`, `system_pane
   device-independent pixels. Window size is not remembered.
 - `bioauth gui` refuses root and `--config`, and a session without a display (exit 2). Desktop file name
   `org.bioauth.gui`. Ctrl+C closes the window.
-- `CameraView.set_view(image, boxes, info)`: mirrored preview, corner-bracket box, label `Face 0.93 · hint`, border
-  filling with `hold`, flash on capture. Green for one usable face, amber for several. Box position is smoothed.
+- `CameraView.set_view(image, boxes, info)`: mirrored preview, corner-bracket box, label
+  `Face 0.94 · Liveness 0.72 (needs 0.95) · hint` (`Match` instead of `Face` during a test unlock); border
+  filling with `hold`, flash on capture. Green for one usable face, amber for several or a score under its threshold. Box position is smoothed.
 
 **Helper client.** `HelperClient.request(cmd, on_done, **args)`; `on_done(data, "")` or `on_done(None, message)`.
 - `/usr/bin/pkexec /opt/bioauth/venv/bin/bioauth gui-helper`, both absolute, started on the first request with `/` as
@@ -594,6 +595,9 @@ enroll, save and test steps), `config_panel.py`, `enroll_panel.py`, `system_pane
 (answered by `camera_released(ticket)`), `enroll`, `trial(vectors, model_id)`, `cancel_task`. Releasing the camera keeps
 the task. A new view is sent only after the last was shown, so frames are dropped, not queued. Task time (the 120 s
 enrollment limit, the 8 s trial) counts only with the camera on.
+- Preview: frames passing the unlock gates are kept, `liveness.frames` in a row, and scored every 0.5 s. This is for
+  display only. A checker that is missing or fails shows a hint and the preview goes on. The match score is not shown
+  live, because the saved template is readable by root only.
 - Trial: the unlock gates and `match_threshold` on consecutive frames, against the new vectors, then liveness. No match
   in time blocks saving (*Try again* or *Discard*). Liveness below the threshold `max_failures` times, or failing to
   run, warns and still allows saving. Nothing is saved until the user presses *Save*.
@@ -607,7 +611,8 @@ enrollment limit, the 8 s trial) counts only with the camera on.
   *Re-enroll* uses `replace` and, like *Remove*, asks first. The enrollment is shown after the first helper call.
 - Test unlock: `status` first, so the password prompt is over before the test starts; then release the camera, wait
   for the acknowledgement (5 s at most), `test_unlock`. Losing focus sends `cancel`; the camera is reopened only after
-  the helper has answered. The result is one plain sentence made from `outcome` and the counters in `detail`.
+  the helper has answered. The result shows the match and liveness scores with pass marks, then one plain sentence, made
+  from `outcome`, `score` and `detail`.
 - Settings can't be saved or reloaded during capture, a test, saving or removing.
 
 **Settings.** The file is read once as the user with the root-ownership checks. Only changed keys are sent, with the

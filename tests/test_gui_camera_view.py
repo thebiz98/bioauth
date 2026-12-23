@@ -159,3 +159,17 @@ def test_message_and_retry(view) -> None:
     assert asked == [True]
     view.set_view(frame(), [], ViewInfo())
     assert not view.retry.isVisible() and not view.message.isVisible()
+
+
+def test_label_shows_the_liveness_reading(view) -> None:
+    box = [BoxView(100, 100, 100, 100, 0.9)]
+
+    def label(live: float | None, hint: str = "") -> str:
+        view.set_view(frame(), box, ViewInfo(hint, liveness=live, needs=0.95))
+        return view.label_text()
+
+    assert label(None) == "Face 0.90" and not view._warns()
+    assert label(0.97) == "Face 0.90 · Liveness 0.97 (needs 0.95)" and not view._warns()
+    assert label(0.949) == "Face 0.90 · Liveness 0.94 (needs 0.95)"  # never looks like a pass
+    assert view._warns()
+    assert label(None, "move closer") == "Face 0.90 · move closer"

@@ -189,7 +189,8 @@ class _Trial:
 
     def _view(self, frame: Frame, faces: list[FaceBox], info: dict) -> None:
         now = time.monotonic()
-        if now < self._next_frame or self.cancel.is_set() or self.finished.is_set():
+        early = now < self._next_frame and info.get("liveness") is None  # always show a liveness score
+        if early or self.cancel.is_set() or self.finished.is_set():
             return
         self._next_frame = now + FRAME_INTERVAL
         event = {"id": self.rid, "event": "frame", "data": encode_view(frame, faces, info)}

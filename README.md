@@ -98,7 +98,11 @@ The config must exist first (`sudo bioauth doctor --write-config`).
 
 - **Guided enrollment:** a green box follows your face while it asks for a few head poses. Amber boxes mean more than
   one face is in view, and capture pauses.
-- **Test unlock:** runs the real face check without touching PAM.
+- **Live liveness reading:** the label on the box reads e.g. `Face 0.94 · Liveness 0.72 (needs 0.95)`. `Face` is how
+  sure the detector is that it sees a face, not that it is yours. The box is amber while liveness is too low. Use it to
+  find better light. It moves around, so one good reading is no promise.
+- **Test unlock:** runs the real face check without touching PAM, and shows both the match and the
+  liveness score, on the box and in the result.
 - **Settings:** edits the tuning values in the config. What decides *who and what* can unlock (models, policy rules,
   liveness on or off) is shown read-only; change it in the file.
 - **Enable/disable switch:** for display-manager lock screens with the `lockscreen_only` rule. `sudo` and other
