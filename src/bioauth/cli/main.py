@@ -52,6 +52,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--write-config", action="store_true")
     d.add_argument("--force", action="store_true", help="overwrite an existing config")
 
+    sub.add_parser("gui-helper", help="root side of the window; started by it through pkexec")
+
     pam = sub.add_parser("pam", help="enable/disable bioauth for a PAM service")
     psub = pam.add_subparsers(dest="action", required=True)
     for action in ("enable", "disable", "status"):
@@ -228,6 +230,14 @@ def main(
     os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
     env = os.environ if env is None else env
     args = build_parser().parse_args(argv)
+    if args.cmd == "gui-helper":
+        # Runs as root for an unprivileged window: it takes no options and only reads the default config.
+        if args.config is not None:
+            print("error: gui-helper does not accept --config", file=sys.stderr)
+            return EXIT_ERROR
+        from bioauth.admin import helper
+
+        return helper.run()
     try:
         if args.cmd == "doctor":
             return doctor_fn(args.write_config, force=args.force)

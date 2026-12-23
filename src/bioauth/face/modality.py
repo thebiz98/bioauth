@@ -11,7 +11,7 @@ from typing import Any
 
 from bioauth.core.config import FaceCfg, GeneralCfg
 from bioauth.core.errors import DeviceUnavailable
-from bioauth.core.types import AuthRequest, AuthResult, Outcome
+from bioauth.core.types import AuthRequest, AuthResult, FaceBox, Frame, Outcome
 from bioauth.face.matcher import best_score
 from bioauth.face.pose import estimate_pose, face_ratio, is_frontal
 from bioauth.face.quality import too_dark
@@ -33,6 +33,7 @@ class FaceModality:
         on_frame: Callable[[dict], None] | None = None,
         *,
         liveness: Any = None,
+        on_view: Callable[[Frame, list[FaceBox], dict], None] | None = None,
     ):
         self.camera = camera
         self.detector = detector
@@ -43,6 +44,8 @@ class FaceModality:
         self.clock = clock
         self.sleep = sleep
         self.on_frame = on_frame  # optional per-frame diagnostics hook (plain numbers only)
+        self.on_view = on_view  # optional: each frame with its faces and numbers, for a live preview
+        self._view: tuple[Frame, list[FaceBox], dict] | None = None  # the frame not yet shown
         self.liveness = liveness  # required when face_cfg.liveness.enabled; checked in authenticate
 
     def is_available(self) -> bool:
@@ -80,10 +83,20 @@ class FaceModality:
         except Exception as e:
             return self._r(Outcome.ERROR, detail=type(e).__name__)
         finally:
+            self._show()
             with contextlib.suppress(Exception):
                 self.camera.close()
 
+    def _show(self) -> None:
+        """Hand the finished frame to `on_view`, once, with everything learnt about it."""
+        view, self._view = self._view, None
+        if view is not None:
+            with contextlib.suppress(Exception):
+                self.on_view(*view)
+
     def _emit(self, **info: Any) -> None:
+        if self._view is not None:
+            self._view[2].update(info)
         if self.on_frame is None:
             return
         with contextlib.suppress(Exception):  # diagnostics must never affect authentication
@@ -109,16 +122,22 @@ class FaceModality:
             return out
 
         while not cancel.is_set() and self.clock() < req.deadline:
+            if self.on_view is not None:
+                self._show()  # the previous frame, before the camera may reuse its buffer
             frame = self.camera.read()
             if frame is None:
                 self.sleep(0.01)  # transient miss; don't spin if the camera doesn't block
                 continue
             n["frames"] += 1
+            if self.on_view is not None:
+                self._view = (frame, [], {})
             if too_dark(frame, cfg.min_brightness):
                 n["dark"] += 1
                 self._emit(gate="dark")
                 continue
             faces = self.detector.detect(frame)
+            if self._view is not None:
+                self._view[1].extend(faces)
             if len(faces) != 1:
                 streak = 0
                 samples.clear()
