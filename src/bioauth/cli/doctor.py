@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tomllib
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
 
@@ -22,6 +23,8 @@ BY_ID_DIR = "/dev/v4l/by-id"
 MODELS_DIR = "/opt/bioauth/models"
 STORE_ROOT = "/var/lib/bioauth"
 PAM_DIR = "/etc/pam.d"
+POLKIT_DIR = "/usr/share/polkit-1/actions"
+POLICY_FILE = "org.bioauth.gui-helper.policy"
 MODEL_FILES = (
     "face_detection_yunet_2023mar.onnx",
     "face_recognition_sface_2021dec.onnx",
@@ -232,6 +235,49 @@ def _has_liveness_section(path: Path) -> bool:
     return isinstance(face, dict) and "liveness" in face
 
 
+def _policy_exec_path(path: Path) -> str | None:
+    """The program the polkit action is bound to, or None if the file can't be read."""
+    try:
+        root = ET.fromstring(path.read_bytes())  # noqa: S314 - root-owned file installed by us
+    except (OSError, ET.ParseError):
+        return None
+    for note in root.iter("annotate"):
+        if note.get("key") == "org.freedesktop.policykit.exec.path":
+            return (note.text or "").strip()
+    return None
+
+
+def report_window(
+    out: Callable[[str], None],
+    cfg,
+    *,
+    which: Callable[[str], str | None],
+    has_module: Callable[[str], bool],
+    polkit_dir: str | Path,
+    script: str | Path,
+) -> None:
+    """What `bioauth gui` needs. All of it is optional, and Qt is looked up without importing it."""
+    out("window (bioauth gui):")
+    qt = has_module("PySide6")
+    out(f"  PySide6: {'installed' if qt else 'not installed (optional; scripts/install.sh adds it)'}")
+    out(f"  tomlkit: {'installed' if has_module('tomlkit') else 'not installed (needed to save settings)'}")
+    out(f"  pkexec: {'found' if which('pkexec') else 'not found (needed for protected actions)'}")
+    policy = Path(polkit_dir) / POLICY_FILE
+    if not policy.is_file():
+        state = "not installed (needed for protected actions)"
+    elif (target := _policy_exec_path(policy)) is None:
+        state = "PROBLEM: cannot read it; run scripts/install.sh again"
+    elif target != str(script):
+        state = f"PROBLEM: points at {target}, not {script}; run scripts/install.sh again"
+    elif not Path(script).is_file():
+        state = f"PROBLEM: {script} is missing; run scripts/install.sh again"
+    else:
+        state = "OK"
+    out(f"  polkit action: {state}")
+    if cfg is not None and "polkit-1" in cfg.policy.services:
+        out("  WARNING: the config has a polkit-1 rule, so the window's root helper refuses to run")
+
+
 def _mode_str(st: os.stat_result) -> str:
     return f"{stat.S_IMODE(st.st_mode):04o} uid={st.st_uid}"
 
@@ -251,6 +297,9 @@ def run_doctor(
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
     out: Callable[[str], None] = print,
+    has_module: Callable[[str], bool] = _has_module,
+    polkit_dir: str | Path = POLKIT_DIR,
+    gui_script: str | Path | None = None,
 ) -> int:
     """Print a report; return 0, or 1 if --write-config failed."""
     import cv2  # local: keeps `bioauth pam ...` usable without OpenCV importable
@@ -303,6 +352,7 @@ def run_doctor(
         )
 
     cfg_p = Path(config_path)
+    cfg = None
     if cfg_p.exists():
         try:
             check_root_owned(cfg_p)
@@ -315,6 +365,16 @@ def run_doctor(
             report_liveness(out, cfg, _has_liveness_section(cfg_p))
     else:
         out(f"config {cfg_p}: not found (create with `sudo bioauth doctor --write-config`)")
+
+    report_window(
+        out,
+        cfg,
+        which=which,
+        has_module=has_module,
+        polkit_dir=polkit_dir,
+        # The installed venv's script when doctor runs from it, whatever the PREFIX.
+        script=gui_script or Path(sys.prefix) / "bin" / "bioauth",
+    )
 
     sr = Path(store_root)
     if sr.is_dir():

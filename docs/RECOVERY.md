@@ -15,6 +15,9 @@ This removes only the `# >>> bioauth` … `# <<< bioauth` blocks. To restore the
 sudo cp /etc/pam.d/<service>.bioauth.bak /etc/pam.d/<service>
 ```
 
+If the window still works, its enable/disable switch also turns face unlock off. Don't rely on it for recovery: it
+needs a graphical session and polkit. The steps below, from a text console, are the real way back.
+
 ## Manual undo (bioauth itself is broken)
 
 Edit `/etc/pam.d/<service>` as root and delete the lines between and including `# >>> bioauth` and `# <<< bioauth`.
