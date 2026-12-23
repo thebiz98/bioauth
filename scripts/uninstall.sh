@@ -7,6 +7,9 @@ PREFIX="${PREFIX:-/opt/bioauth}"
 ETC="${ETC:-/etc/bioauth}"
 VARLIB="${VARLIB:-/var/lib/bioauth}"
 BINDIR="${BINDIR:-/usr/local/sbin}"
+USERBINDIR="${USERBINDIR:-/usr/local/bin}"
+POLKITDIR="${POLKITDIR:-/usr/share/polkit-1/actions}"
+APPDIR="${APPDIR:-/usr/local/share/applications}"
 NONROOT="${BIOAUTH_INSTALL_ALLOW_NONROOT:-0}"   # testing only
 
 PURGE=0
@@ -29,6 +32,17 @@ if [ -x "$PREFIX/venv/bin/bioauth" ]; then
         echo "Fix the PAM files by hand (see docs/RECOVERY.md), then re-run." >&2
         exit 1
     fi
+fi
+
+# The window's files: only the ones that point into this prefix.
+while [ "${PREFIX%/}" != "$PREFIX" ]; do PREFIX="${PREFIX%/}"; done
+SCRIPT="$PREFIX/venv/bin/bioauth"
+POLICY="$POLKITDIR/org.bioauth.gui-helper.policy"
+DESKTOP="$APPDIR/org.bioauth.gui.desktop"
+if grep -qF ">$SCRIPT<" "$POLICY" 2>/dev/null; then rm -f "$POLICY"; fi
+if grep -qxF "Exec=$SCRIPT gui" "$DESKTOP" 2>/dev/null; then rm -f "$DESKTOP"; fi
+if [ -L "$USERBINDIR/bioauth" ] && [ "$(readlink "$USERBINDIR/bioauth")" = "$SCRIPT" ]; then
+    rm -f "$USERBINDIR/bioauth"
 fi
 
 rm -rf "$PREFIX"

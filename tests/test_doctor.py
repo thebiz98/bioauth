@@ -1,10 +1,15 @@
 import os
+import subprocess
+import sys
 import tomllib
+from pathlib import Path
 
 import pytest
 
 from bioauth.cli import doctor
 from bioauth.core.config import parse_config
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +35,9 @@ def env(tmp_path):
         pam_dir=pam,
         sums_path=tmp_path / "sums",
         chown=lambda *a: None,
+        polkit_dir=tmp_path / "polkit",
+        gui_script=tmp_path / "venv" / "bin" / "bioauth",
+        has_module=lambda n: False,
         run=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()),
     )
 
@@ -191,3 +199,62 @@ def test_render_without_devices_parses():
     cfg = parse_config(tomllib.loads(doctor.render_config([], [])))
     assert cfg.policy.services == {}
     assert os.path.basename(cfg.face.camera.options["devices"][0]).startswith("<your-camera>")
+
+
+def _window(text):
+    return text.split("window (bioauth gui):")[1].split("template store")[0]
+
+
+def _policy(env, target):
+    env["polkit_dir"].mkdir(exist_ok=True)
+    template = (ROOT / "data" / "polkit" / (doctor.POLICY_FILE + ".in")).read_text()
+    (env["polkit_dir"] / doctor.POLICY_FILE).write_text(template.replace("@BIOAUTH@", str(target)))
+
+
+def test_window_not_installed_is_informational(env):
+    rc, text = run(env, which=lambda n: None)
+    section = _window(text)
+    assert rc == 0
+    assert "PySide6: not installed (optional" in section
+    assert "pkexec: not found" in section and "polkit action: not installed" in section
+    assert "PROBLEM" not in section and "WARNING" not in section
+
+
+def test_window_installed(env):
+    env["gui_script"].parent.mkdir(parents=True)
+    env["gui_script"].write_text("")
+    _policy(env, env["gui_script"])
+    _, text = run(env, has_module=lambda n: True, which=lambda n: f"/usr/bin/{n}")
+    section = _window(text)
+    for line in ("PySide6: installed", "tomlkit: installed", "pkexec: found", "polkit action: OK"):
+        assert line in section
+
+
+@pytest.mark.parametrize(
+    ("target", "content", "expect"),
+    [
+        ("/elsewhere/bin/bioauth", None, "points at /elsewhere/bin/bioauth"),
+        (None, None, "is missing"),
+        (None, "<not xml", "cannot read"),
+    ],
+)
+def test_window_policy_problems(env, target, content, expect):
+    _policy(env, target or env["gui_script"])
+    if content:
+        (env["polkit_dir"] / doctor.POLICY_FILE).write_text(content)
+    _, text = run(env)
+    assert "polkit action: PROBLEM" in text and expect in text
+
+
+def test_window_warns_about_polkit_rule(env):
+    _config_with(env, "[fingerprint]\nenabled = false\n")
+    p = env["config_path"]
+    p.write_text(p.read_text().replace("[policy.services]", '[policy.services]\npolkit-1 = "allow"'))
+    _, text = run(env)
+    assert "WARNING: the config has a polkit-1 rule" in _window(text)
+
+
+def test_window_check_does_not_import_qt(env):
+    code = "import sys; from bioauth.cli import doctor; doctor._has_module('PySide6');"
+    code += "sys.exit('PySide6' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code]).returncode == 0

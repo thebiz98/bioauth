@@ -1,20 +1,27 @@
 #!/bin/sh
-# Install bioauth into a root-owned prefix. Run as root: sudo ./scripts/install.sh [--with-fingerprint]
-# Env overrides (mainly for testing): PREFIX, ETC, VARLIB, BINDIR, BIOAUTH_MODELS_DIR, OS_RELEASE.
+# Install bioauth into a root-owned prefix. Run as root: sudo ./scripts/install.sh [--with-fingerprint] [--no-gui]
+# Env overrides (mainly for testing): PREFIX, ETC, VARLIB, BINDIR, USERBINDIR, POLKITDIR, APPDIR,
+# BIOAUTH_MODELS_DIR, OS_RELEASE.
 set -eu
+umask 022   # the window runs as a normal user, so what is installed must be readable
 
 PREFIX="${PREFIX:-/opt/bioauth}"
 ETC="${ETC:-/etc/bioauth}"
 VARLIB="${VARLIB:-/var/lib/bioauth}"
 BINDIR="${BINDIR:-/usr/local/sbin}"
+USERBINDIR="${USERBINDIR:-/usr/local/bin}"   # on a normal user's PATH, for `bioauth gui`
+POLKITDIR="${POLKITDIR:-/usr/share/polkit-1/actions}"
+APPDIR="${APPDIR:-/usr/local/share/applications}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NONROOT="${BIOAUTH_INSTALL_ALLOW_NONROOT:-0}"   # testing only: skips the root check and chown
 
 WITH_FP=0
+WITH_GUI=1
 for arg in "$@"; do
     case "$arg" in
         --with-fingerprint) WITH_FP=1 ;;
-        -h|--help) echo "usage: install.sh [--with-fingerprint]"; exit 0 ;;
+        --no-gui) WITH_GUI=0 ;;
+        -h|--help) echo "usage: install.sh [--with-fingerprint] [--no-gui]"; exit 0 ;;
         *) echo "unknown argument: $arg" >&2; exit 2 ;;
     esac
 done
@@ -24,6 +31,19 @@ die() { echo "error: $*" >&2; exit 1; }
 if [ "$NONROOT" != "1" ] && [ "$(id -u)" -ne 0 ]; then
     die "must run as root (sudo ./scripts/install.sh)"
 fi
+
+# PREFIX ends up in a PAM line, a .desktop Exec line, XML and a sed replacement: allow only plain paths.
+while [ "${PREFIX%/}" != "$PREFIX" ]; do PREFIX="${PREFIX%/}"; done
+case "$PREFIX" in
+    /*) ;;
+    *) die "PREFIX must be an absolute path other than /" ;;
+esac
+case "$PREFIX" in
+    *[!A-Za-z0-9/._+-]*) die "PREFIX may only contain letters, digits and / . _ + -" ;;
+esac
+SCRIPT="$PREFIX/venv/bin/bioauth"
+POLICY="$POLKITDIR/org.bioauth.gui-helper.policy"
+DESKTOP="$APPDIR/org.bioauth.gui.desktop"
 
 MODELS_SRC="${BIOAUTH_MODELS_DIR:-$ROOT/models}"
 OS_RELEASE="${OS_RELEASE:-/etc/os-release}"
@@ -77,6 +97,10 @@ if [ -n "$MISSING" ]; then
     exit 1
 fi
 have pamtester || echo "warning: pamtester not found; you will not be able to dry-run PAM (see docs/RECOVERY.md)" >&2
+if [ "$WITH_GUI" = "1" ] && ! have pkexec; then
+    echo "warning: pkexec not found; the window opens, but saving and other protected actions will not work." >&2
+    echo "         Install polkit (Debian/Ubuntu: pkexec or policykit-1; Fedora and Arch: polkit)." >&2
+fi
 
 # The prefix parent must be root-owned and not group/world-writable.
 PARENT="$(dirname "$PREFIX")"
@@ -95,11 +119,14 @@ echo "building venv in $PREFIX/venv"
 # Venvs embed their path, so build under the final name; keep the old one until the new one works.
 # Build from a private copy so pip never writes (root-owned) build/ or *.egg-info into the checkout.
 SRC="$(mktemp -d)"
-trap 'rm -rf "$SRC"' EXIT INT TERM
+TMPF=""
+trap 'rm -rf "$SRC"; [ -z "$TMPF" ] || rm -f "$TMPF"' EXIT INT TERM
 cp -R "$ROOT/src" "$ROOT/pyproject.toml" "$ROOT/README.md" "$ROOT/LICENSE" "$SRC/"
 find "$SRC" -name '__pycache__' -type d -prune -exec rm -rf {} +
-SPEC="$SRC"
-[ "$WITH_FP" = "1" ] && SPEC="$SRC[fingerprint]"
+EXTRAS=""
+[ "$WITH_FP" = "1" ] && EXTRAS="fingerprint"
+[ "$WITH_GUI" = "1" ] && EXTRAS="${EXTRAS:+$EXTRAS,}gui"
+SPEC="$SRC${EXTRAS:+[$EXTRAS]}"
 rm -rf "$PREFIX/venv.old"
 [ -e "$PREFIX/venv" ] && mv "$PREFIX/venv" "$PREFIX/venv.old"
 if ! { python3 -m venv "$PREFIX/venv" \
@@ -125,7 +152,7 @@ fi
 if [ "$NONROOT" != "1" ]; then
     chown -R root:root "$PREFIX"
 fi
-chmod -R go-w "$PREFIX"
+chmod -R a+rX,go-w "$PREFIX"
 
 mkdir -p "$VARLIB" "$ETC"
 chmod 0700 "$VARLIB"
@@ -135,13 +162,59 @@ if [ "$NONROOT" != "1" ]; then
 fi
 
 mkdir -p "$BINDIR"
-ln -sfn "$PREFIX/venv/bin/bioauth" "$BINDIR/bioauth"
+ln -sfn "$SCRIPT" "$BINDIR/bioauth"
 
+# The window: polkit action, menu entry and a `bioauth` link on the normal PATH.
+ours_link() { [ -L "$1" ] && [ "$(readlink "$1")" = "$SCRIPT" ]; }
+# render TEMPLATE DEST: fill in the script path, write next to DEST, then move into place.
+render() {
+    mkdir -p "$(dirname "$2")"
+    TMPF="$(mktemp "$(dirname "$2")/.bioauth.XXXXXX")"
+    sed "s|@BIOAUTH@|$SCRIPT|g" "$1" > "$TMPF"
+    chmod 0644 "$TMPF"
+    [ "$NONROOT" = "1" ] || chown root:root "$TMPF"
+    mv -f "$TMPF" "$2"
+    TMPF=""
+}
+
+GUI_CMD="bioauth gui"
+if [ "$WITH_GUI" = "1" ]; then
+    render "$ROOT/data/polkit/org.bioauth.gui-helper.policy.in" "$POLICY"
+    render "$ROOT/data/org.bioauth.gui.desktop.in" "$DESKTOP"
+    if [ "$USERBINDIR" != "$BINDIR" ]; then
+        if ours_link "$USERBINDIR/bioauth" || { [ ! -e "$USERBINDIR/bioauth" ] && [ ! -L "$USERBINDIR/bioauth" ]; }; then
+            mkdir -p "$USERBINDIR"
+            ln -sfn "$SCRIPT" "$USERBINDIR/bioauth"
+        else
+            echo "warning: $USERBINDIR/bioauth exists and is not this install's link; left alone" >&2
+            GUI_CMD="$SCRIPT gui"
+        fi
+    fi
+    if ! QT_QPA_PLATFORM=offscreen "$PREFIX/venv/bin/python" -I -c \
+            'from PySide6 import QtCore, QtGui, QtWidgets' >/dev/null 2>&1; then
+        echo "warning: PySide6 is installed but cannot be loaded, so the window will not open." >&2
+        echo "         A system library is probably missing (Debian/Ubuntu: libegl1 libgl1 libxkbcommon0" >&2
+        echo "         libfontconfig1 libdbus-1-3 libxcb-cursor0). Details:" >&2
+        echo "         $PREFIX/venv/bin/python -c 'from PySide6 import QtWidgets'" >&2
+    fi
+else
+    # Remove what an earlier install of this prefix added.
+    if grep -qF ">$SCRIPT<" "$POLICY" 2>/dev/null; then rm -f "$POLICY"; fi
+    if grep -qxF "Exec=$SCRIPT gui" "$DESKTOP" 2>/dev/null; then rm -f "$DESKTOP"; fi
+    if [ "$USERBINDIR" != "$BINDIR" ] && ours_link "$USERBINDIR/bioauth"; then rm -f "$USERBINDIR/bioauth"; fi
+fi
+
+echo
+echo "bioauth installed in $PREFIX"
+echo "Next steps:"
+echo "  sudo bioauth doctor --write-config   # then review camera order in $ETC/config.toml"
+if [ "$WITH_GUI" = "1" ]; then
+    cat <<MSG
+Then the easy way: run \`$GUI_CMD\` as your normal user (not with sudo), or open
+"Face unlock settings" from the application menu. Or on the command line:
+MSG
+fi
 cat <<MSG
-
-bioauth installed in $PREFIX
-Next steps:
-  sudo bioauth doctor --write-config   # then review camera order in $ETC/config.toml
   sudo bioauth enroll face
   sudo bioauth test
   sudo bioauth pam enable gdm-password

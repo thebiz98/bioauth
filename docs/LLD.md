@@ -14,6 +14,7 @@ bioauth/
 ├── config/config.example.toml
 ├── docs/HLD.md  docs/LLD.md  docs/RECOVERY.md
 ├── scripts/install.sh  uninstall.sh  fetch_models.sh
+├── data/                     # polkit action and .desktop templates, filled in by install.sh
 ├── models/models.sha256      # pinned hashes of all four models; weights (*.onnx) are gitignored and fetched
 ├── models/README.md
 ├── src/bioauth/
@@ -390,7 +391,7 @@ Global option: `--config FILE` (or `BIOAUTH_CONFIG`) for the CLI only. Exit code
 | `list` | yes | Enrolled modalities per user |
 | `remove face [--user U]` | yes | |
 | `test [--user U] [--service S] [--frames]` | yes | Full pipeline without PAM. `--service` defaults to the first service in the config. Prints the policy decision, the liveness setting (`on` with threshold/frames/tries, or `OFF`), each modality's availability and the result with score, detail counters and ms. `--frames` prints one line per frame: yaw, pitch, face_ratio, score or rejecting gate, and a `liveness check live=...` line per scored round |
-| `doctor [--write-config] [--force]` | no (write needs root) | Python/OpenCV versions, tools (python, venv, curl/wget, sha256sum, loginctl, pamtester, v4l2-ctl, fprintd), the user's login sessions (Class, Type, Remote, State, LockedHint), cameras under `/dev/v4l/by-id`, the four models with checksum status, fprintd and jeepney, display-manager services and whether bioauth is enabled, config presence/permissions/parse, liveness state (a clear WARNING if disabled), template store permissions. `--write-config` writes the config (root, atomic, 0644) and refuses to overwrite without `--force`; it includes `[face.liveness]`, the cameras found (or a placeholder) and the display-manager services as `lockscreen_only` |
+| `doctor [--write-config] [--force]` | no (write needs root) | Python/OpenCV versions, tools (python, venv, curl/wget, sha256sum, loginctl, pamtester, v4l2-ctl, fprintd), the user's login sessions (Class, Type, Remote, State, LockedHint), cameras under `/dev/v4l/by-id`, the four models with checksum status, fprintd and jeepney, display-manager services and whether bioauth is enabled, config presence/permissions/parse, liveness state (a clear WARNING if disabled), template store permissions, and the window's needs (PySide6 and tomlkit found without importing Qt, `pkexec`, the polkit action pointing at this installation's script, a warning for a `polkit-1` rule). `--write-config` writes the config (root, atomic, 0644) and refuses to overwrite without `--force`; it includes `[face.liveness]`, the cameras found (or a placeholder) and the display-manager services as `lockscreen_only` |
 | `gui` | no (refused as root) | Opens the window (section 13) |
 | `gui-helper` | via `pkexec` only | Root side of the window (section 13); not for direct use |
 | `pam enable <service>` | yes | See below |
@@ -444,17 +445,25 @@ Every row ends in the password prompt (exit 1).
 ### Scripts — `scripts/`
 - `install.sh [--with-fingerprint] [--no-gui]` (root): checks for python3 ≥ 3.11 with venv, `sha256sum`, `loginctl`, `curl` or `wget`
   (not needed if the checkout's models already verify) and, with the flag, fprintd; lists everything missing and
-  changes nothing. Then builds a fresh venv in `$PREFIX/venv` (default `/opt/bioauth`) from a private copy of the
-  sources, keeping the old venv until the new one works (restored on failure). It copies the verified models (or runs
-  `fetch_models.sh`), makes the tree root-owned and not group/world-writable, creates `/etc/bioauth` and
+  changes nothing. `PREFIX` must be an absolute path of letters, digits and `/ . _ + -`, because it goes into the PAM
+  line, a `.desktop` `Exec` line and XML. Then builds a fresh venv in `$PREFIX/venv` (default `/opt/bioauth`) from a
+  private copy of the sources, keeping the old venv until the new one works (restored on failure). It copies the
+  verified models (or runs `fetch_models.sh`), makes the tree root-owned, world-readable and not group/world-writable
+  (the window runs as the user; umask is set to 022 for the same reason), creates `/etc/bioauth` and
   `/var/lib/bioauth` (0700) if missing without touching their contents, and links `bioauth` into `/usr/local/sbin`.
-  Unless `--no-gui` is given it also installs the `[gui]` extra (about 250 MB on disk), the polkit action and the
-  application-menu entry; with `--no-gui` it removes the last two.
-  Re-running it is the upgrade path: the venv is tied to the Python version, config and templates are kept.
+- The window is installed by default, after the venv build succeeded: the `[gui]` extra (about 250 MB), the polkit
+  action (`$POLKITDIR`, default `/usr/share/polkit-1/actions`) and the menu entry (`$APPDIR`, default
+  `/usr/local/share/applications`), both filled from `data/`, mode 0644, written to a temporary file and moved.
+  A missing `pkexec`, or a PySide6 that cannot be imported (offscreen check), is a warning, not a failure.
+  `/usr/local/sbin` is often not on a normal user's `PATH` and `bioauth gui` is run as that user, so the script is
+  also linked into `$USERBINDIR` (default `/usr/local/bin`); an existing file there that is not this prefix's link is
+  left alone. With `--no-gui` the action, entry and link of an earlier install of this prefix are removed.
+  Re-running is the upgrade path: the venv is tied to the Python version, config and templates are kept.
 - `fetch_models.sh [DEST]`: downloads the four models, verifies each against `models/models.sha256`, and installs
   them only if all match.
 - `uninstall.sh [--purge]` (root): runs `bioauth pam disable --all` first and stops if it fails, removes the prefix
-  and the link; `--purge` also deletes `/etc/bioauth` and `/var/lib/bioauth`.
+  and the links, and removes the polkit action, menu entry and `$USERBINDIR` link if they point into the prefix;
+  `--purge` also deletes `/etc/bioauth` and `/var/lib/bioauth`.
 
 ## 13. Desktop window and root helper
 

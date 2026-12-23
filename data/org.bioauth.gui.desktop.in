@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Face unlock settings
+Comment=Enroll your face and configure bioauth
+Exec=@BIOAUTH@ gui
+Icon=camera-web
+Terminal=false
+StartupNotify=true
+StartupWMClass=org.bioauth.gui
+Categories=Settings;Security;
+Keywords=face;unlock;biometric;bioauth;

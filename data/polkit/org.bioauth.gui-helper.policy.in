@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
   "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
-<!-- @BIOAUTH@ is replaced by the installer with the path of the venv's bioauth script. -->
+<!-- The installer fills in the path of the venv's bioauth script in the exec.path annotation. -->
 <policyconfig>
   <vendor>bioauth</vendor>
   <action id="org.bioauth.gui-helper">

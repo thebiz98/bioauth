@@ -19,6 +19,8 @@ behaviour in detail, and [`docs/RECOVERY.md`](docs/RECOVERY.md) if you get locke
 - **Face and fingerprint together:** they run in parallel and the first match unlocks, or require both (`mode = "all"`).
 - **Policy per PAM service:** `lockscreen_only` (only for a locked local graphical session) or `allow`. Services not
   listed are disabled. Remote sessions and root are skipped by default.
+- **A window** (`bioauth gui`) for guided enrollment, Test unlock, settings and the on/off switch
+  (see [The window](#the-window-bioauth-gui)).
 - **Tools**: `bioauth doctor` (check the system, write a starter config), `enroll`, `list`, `remove`, `test`
   (full pipeline without PAM, with per-frame diagnostics), `pam enable/disable/status`.
 - **Extension points** for every part (camera, detector, embedder, liveness, template store, fingerprint) through
@@ -42,11 +44,12 @@ behaviour in detail, and [`docs/RECOVERY.md`](docs/RECOVERY.md) if you get locke
   (check `fprintd-list <user>`).
 
 Installed automatically into the venv by `install.sh` (from `pyproject.toml`): `numpy`, `opencv-python-headless`,
-and `jeepney` with `--with-fingerprint`.
+`PySide6-Essentials` and `tomlkit` for the window (not with `--no-gui`), and `jeepney` with `--with-fingerprint`.
 
 System packages you install yourself (the installer never runs apt or dnf; it checks for them and lists what is missing):
 Python ≥ 3.11 with the venv module, `curl` or `wget`, `sha256sum` (coreutils), `loginctl` (systemd), and `pamtester`
 (recommended, for dry runs). `v4l-utils` and `fprintd` are optional (`fprintd` is required for `--with-fingerprint`).
+The window also needs `pkexec` (polkit) for its protected actions; the installer warns if it is missing.
 
 ```bash
 # Debian / Ubuntu
@@ -57,13 +60,14 @@ sudo dnf install python3 curl coreutils pamtester                  # optional: v
 sudo pacman -S python curl coreutils                               # optional: v4l-utils fprintd
 ```
 
-The first install also needs internet access to PyPI and GitHub (models), and about 300 MB of disk in `/opt/bioauth`.
+The first install also needs internet access to PyPI and GitHub (models), and about 550 MB of disk in `/opt/bioauth`
+(about 300 MB with `--no-gui`).
 
 ## Quick start
 
 ```bash
 git clone <repo-url> bioauth && cd bioauth
-sudo ./scripts/install.sh                 # root-owned venv in /opt/bioauth + models (checksum-verified)
+sudo ./scripts/install.sh                 # root-owned venv in /opt/bioauth + models (checksum-verified) + window
 sudo bioauth doctor --write-config        # detect hardware -> /etc/bioauth/config.toml
                                           # review the camera order in /etc/bioauth/config.toml
 sudo bioauth enroll face                  # capture your face
@@ -72,21 +76,50 @@ sudo bioauth pam enable gdm-password      # enable on the lock screen (GNOME/GDM
 ```
 
 Keep a root shell open while testing, and do a dry run with `pamtester` before relying on the lock screen
-(see [`docs/RECOVERY.md`](docs/RECOVERY.md)). Add `--with-fingerprint` to `install.sh` for fprintd support.
-The installer also links `bioauth` into `/usr/local/sbin`, so `sudo bioauth ...` works.
+(see [`docs/RECOVERY.md`](docs/RECOVERY.md)). After `doctor --write-config` you can do the rest (enroll, test, enable)
+in [the window](#the-window-bioauth-gui) instead.
+
+| `install.sh` option | Effect |
+|---|---|
+| (none) | Command line and window |
+| `--no-gui` | Command line only, about 250 MB smaller. Also removes the window from an earlier install |
+| `--with-fingerprint` | Adds fprintd support; combines with the above |
+
+The installer links `bioauth` into `/usr/local/sbin` (so `sudo bioauth ...` works) and, with the window, into
+`/usr/local/bin` (so `bioauth gui` works for a normal user).
 Remove everything with `sudo ./scripts/uninstall.sh` (`--purge` also deletes config and enrolled templates).
 
 Undo at any time with `sudo bioauth pam disable --all`. If you ever get locked out, see [`docs/RECOVERY.md`](docs/RECOVERY.md).
 
+## The window (`bioauth gui`)
+
+Open **Face unlock settings** from the application menu, or run `bioauth gui` as your normal user (not with `sudo`).
+The config must exist first (`sudo bioauth doctor --write-config`).
+
+- **Guided enrollment:** a green box follows your face while it asks for a few head poses. Amber boxes mean more than
+  one face is in view, and capture pauses.
+- **Test unlock:** runs the real face check without touching PAM.
+- **Settings:** edits the tuning values in the config. What decides *who and what* can unlock (models, policy rules,
+  liveness on or off) is shown read-only; change it in the file.
+- **Enable/disable switch:** for display-manager lock screens with the `lockscreen_only` rule. `sudo` and other
+  services stay with the command line.
+- **Doctor:** the same report as `bioauth doctor`.
+
+It opens without a password and asks for the administrator password on the first protected action (saving, enrollment
+status, Test unlock, the switch). It releases the camera when it loses focus or is hidden, so that the lock screen can
+use it. A config with a `polkit-1` rule blocks the protected actions, because a face could then approve changes to
+face unlock. It needs about 250 MB on disk; skip it with `install.sh --no-gui`.
+
 ## Commands
 
-All commands except `doctor` and `pam status` need root. `--config <file>` (or `BIOAUTH_CONFIG`) selects another
+All commands except `doctor`, `gui` and `pam status` need root. `--config <file>` (or `BIOAUTH_CONFIG`) selects another
 config for the CLI only; `bioauth-pam` always reads `/etc/bioauth/config.toml`. `--user` defaults to the user who ran
 `sudo`. Exit code: 0 success, 1 failure or not matched, 2 error.
 
 | Command | What it does |
 |---|---|
-| `bioauth doctor [--write-config [--force]]` | Report tools, login sessions, cameras, model checksums, fprintd, display managers, config and store permissions, liveness state. `--write-config` writes `/etc/bioauth/config.toml` (root; refuses to overwrite without `--force`) |
+| `bioauth doctor [--write-config [--force]]` | Report tools, login sessions, cameras, model checksums, fprintd, display managers, config and store permissions, liveness state, and what the window needs. `--write-config` writes `/etc/bioauth/config.toml` (root; refuses to overwrite without `--force`) |
+| `bioauth gui` | Open [the window](#the-window-bioauth-gui). Run as your normal user |
 | `bioauth enroll face [--user U] [--add]` | Capture 8 face samples (embeddings only, no images). `--add` appends them to the existing set; at most 24 are kept (the first enrollment always stays, the oldest added samples are dropped) |
 | `bioauth enroll finger [--user U]` | Runs `fprintd-enroll` |
 | `bioauth list` | Enrolled users, sample counts and batches |
@@ -200,6 +233,14 @@ A bad class reference or option is a config error, and the attempt falls back to
 - **"model changed, re-enroll":** the embedder model differs from the one used at enrolment. Run `enroll face` again.
 - **Camera busy or missing:** bioauth reports it and falls back to the password. Check the device path with
   `bioauth doctor`. Another program may be using the camera.
+- **The window shows no password prompt:** check that `pkexec` is installed and that your desktop runs a polkit
+  agent (GNOME and KDE do; bare window managers often do not). The prompt is only offered to the active local session,
+  not over SSH. `bioauth doctor` shows whether the polkit action is installed; if not, run `install.sh` again.
+- **The window says the camera is busy:** another program holds it (a video call, a browser tab, or `bioauth test`
+  in a terminal). Close it, then press Retry.
+- **The window does not open ("PySide6 ...", `libEGL`, `xcb`):** a system library is missing. On Debian/Ubuntu:
+  `sudo apt install libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libxcb-cursor0`. To see the failing
+  library, run `/opt/bioauth/venv/bin/python -c 'from PySide6 import QtWidgets'`.
 - **Logs:** one line per attempt in the journal (`journalctl -t bioauth`) with decision, modality, outcome, score and
   counters, never embeddings or images.
 - **Locked out or PAM broken:** [`docs/RECOVERY.md`](docs/RECOVERY.md).
@@ -215,8 +256,8 @@ afterwards. New config options have defaults, so an old config keeps working; co
 
 ## Uninstall
 
-`sudo ./scripts/uninstall.sh` disables every PAM hook first (it stops if that fails), then removes `/opt/bioauth`
-and the `bioauth` link. Config and templates stay unless you pass `--purge`.
+`sudo ./scripts/uninstall.sh` disables every PAM hook first (it stops if that fails), then removes `/opt/bioauth`,
+the `bioauth` links, the window's polkit action and its menu entry. Config and templates stay unless you pass `--purge`.
 
 ## License
 

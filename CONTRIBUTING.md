@@ -5,11 +5,11 @@
 ```bash
 git config core.hooksPath .githooks     # REQUIRED: enables the privacy pre-commit hook
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e '.[dev]'
-pytest
+pip install -e '.[dev,gui]'
+QT_QPA_PLATFORM=offscreen pytest
 ```
 
-Use `uv venv && uv pip install -e '.[dev]'` if you prefer uv. Tests marked `-m models` need the real models:
+Use `uv venv && uv pip install -e '.[dev,gui]'` if you prefer uv. Without the `gui` extra the window tests are skipped. Tests marked `-m models` need the real models:
 run `scripts/fetch_models.sh models/` first, then `pytest -m models`.
 
 The development venv is for tests only. A real install that PAM uses must be root-owned (`scripts/install.sh`).
