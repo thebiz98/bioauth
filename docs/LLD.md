@@ -10,7 +10,7 @@ bioauth/
 ├── README.md  CONTRIBUTING.md  SECURITY.md  LICENSE
 ├── pyproject.toml            # requires-python >= 3.11
 │                             # deps: numpy, opencv-python-headless
-│                             # extras: [fingerprint] = jeepney ; [dev] = pytest, ruff
+│                             # extras: [fingerprint] = jeepney ; [gui] = PySide6-Essentials, tomlkit ; [dev] = pytest, ruff, tomlkit
 ├── config/config.example.toml
 ├── docs/HLD.md  docs/LLD.md  docs/RECOVERY.md
 ├── scripts/install.sh  uninstall.sh  fetch_models.sh
@@ -27,7 +27,8 @@ bioauth/
 │   │   └── errors.py
 │   ├── face/
 │   │   ├── modality.py       # FaceModality
-│   │   ├── enroll.py         # enrollment flow
+│   │   ├── enroll.py         # EnrollSession (guided state machine) and the CLI loop
+│   │   ├── samples.py        # sample checks, batches and the cap
 │   │   ├── matcher.py        # cosine scoring
 │   │   ├── pose.py           # head pose and face size from landmarks
 │   │   ├── quality.py        # brightness / blur checks
@@ -40,6 +41,18 @@ bioauth/
 │   │   └── fprintd.py        # FprintdModality (D-Bus via jeepney, imported lazily)
 │   ├── storage/
 │   │   └── file_store.py     # FileTemplateStore
+│   ├── admin/                # root side of the window; never imports Qt
+│   │   ├── fields.py         # list of config fields: label, help, limits, editable or locked
+│   │   ├── config_edit.py    # validated, comment-preserving, atomic config edits (tomlkit)
+│   │   ├── protocol.py       # JSON-lines framing with size limits
+│   │   └── helper.py         # `bioauth gui-helper` (started by pkexec)
+│   ├── gui/                  # `bioauth gui` (PySide6), runs as the user
+│   │   ├── theme.py          # tokens, light/dark palettes, stylesheet
+│   │   ├── primitives.py     # buttons, labels, cards, status pill, switch, form rows
+│   │   ├── camera_view.py    # preview with the face box
+│   │   ├── worker.py         # camera thread: preview, enrollment, trial
+│   │   ├── helper_client.py  # talks to the helper through QProcess
+│   │   ├── config_panel.py  enroll_panel.py  system_panel.py  window.py  app.py
 │   └── cli/
 │       ├── main.py           # `bioauth` command
 │       ├── pam_entry.py      # `bioauth-pam` command
@@ -317,9 +330,10 @@ MATCH, TIMEOUT and the "no face" NO_MATCH, with `score=best`. An optional `on_fr
 per frame (`gate`, `yaw`, `pitch`, `face_ratio`, `score`, and a `liveness` event with the liveness score) and powers `bioauth test --frames`; errors in it are ignored. Any unexpected exception becomes ERROR with the exception name.
 
 ### Enrollment — `face/enroll.py`
-`enroll(user, n=8, add=False)`: capture loop with gates (exactly one face, not too dark, not blurry (Laplacian variance ≥ 30)). Waits ≥ 0.3 s
-between samples to get pose variety. Gives up after 60 s (`EnrollmentError`). Applies the size gate and the pose gate with the pose limits loosened 1.5x. Rejects near-duplicates (cosine > 0.95 to an accepted sample). Prompts on the terminal
-(slight movements only, such as "raise your chin a little"). Saves a `FaceTemplateSet`. `add=True` appends to the existing set if the `model_id` matches.
+`enroll(user, n=8, add=False)` is the CLI loop: it opens the camera, feeds frames to `EnrollSession` (section 13), prints
+each step and hint when it changes, gives up after 120 s (`EnrollmentError`), and saves only a complete batch through
+`face/samples.py`. Gates: exactly one face, not too dark, not blurry (Laplacian variance ≥ 30), large enough, inside the
+pose limits loosened 1.5x. If the existing set uses another `model_id`, `add=True` starts fresh.
 
 ## 10. FileTemplateStore — `storage/file_store.py`
 
@@ -376,6 +390,8 @@ Global option: `--config FILE` (or `BIOAUTH_CONFIG`) for the CLI only. Exit code
 | `remove face [--user U]` | yes | |
 | `test [--user U] [--service S] [--frames]` | yes | Full pipeline without PAM. `--service` defaults to the first service in the config. Prints the policy decision, the liveness setting (`on` with threshold/frames/tries, or `OFF`), each modality's availability and the result with score, detail counters and ms. `--frames` prints one line per frame: yaw, pitch, face_ratio, score or rejecting gate, and a `liveness check live=...` line per scored round |
 | `doctor [--write-config] [--force]` | no (write needs root) | Python/OpenCV versions, tools (python, venv, curl/wget, sha256sum, loginctl, pamtester, v4l2-ctl, fprintd), the user's login sessions (Class, Type, Remote, State, LockedHint), cameras under `/dev/v4l/by-id`, the four models with checksum status, fprintd and jeepney, display-manager services and whether bioauth is enabled, config presence/permissions/parse, liveness state (a clear WARNING if disabled), template store permissions. `--write-config` writes the config (root, atomic, 0644) and refuses to overwrite without `--force`; it includes `[face.liveness]`, the cameras found (or a placeholder) and the display-manager services as `lockscreen_only` |
+| `gui` | no (refused as root) | Opens the window (section 13) |
+| `gui-helper` | via `pkexec` only | Root side of the window (section 13); not for direct use |
 | `pam enable <service>` | yes | See below |
 | `pam disable <service> \| --all` | yes | `--all` disables every service that has a bioauth block |
 | `pam status <service> \| --all` | no | `--all` lists enabled services |
@@ -425,29 +441,145 @@ Every row ends in the password prompt (exit 1).
 | `enabled = false` (explicit only) | Layer skipped; `doctor` warns | match as before |
 
 ### Scripts — `scripts/`
-- `install.sh [--with-fingerprint]` (root): checks for python3 ≥ 3.11 with venv, `sha256sum`, `loginctl`, `curl` or `wget`
+- `install.sh [--with-fingerprint] [--no-gui]` (root): checks for python3 ≥ 3.11 with venv, `sha256sum`, `loginctl`, `curl` or `wget`
   (not needed if the checkout's models already verify) and, with the flag, fprintd; lists everything missing and
   changes nothing. Then builds a fresh venv in `$PREFIX/venv` (default `/opt/bioauth`) from a private copy of the
   sources, keeping the old venv until the new one works (restored on failure). It copies the verified models (or runs
   `fetch_models.sh`), makes the tree root-owned and not group/world-writable, creates `/etc/bioauth` and
   `/var/lib/bioauth` (0700) if missing without touching their contents, and links `bioauth` into `/usr/local/sbin`.
+  Unless `--no-gui` is given it also installs the `[gui]` extra (about 250 MB on disk), the polkit action and the
+  application-menu entry; with `--no-gui` it removes the last two.
   Re-running it is the upgrade path: the venv is tied to the Python version, config and templates are kept.
 - `fetch_models.sh [DEST]`: downloads the four models, verifies each against `models/models.sha256`, and installs
   them only if all match.
 - `uninstall.sh [--purge]` (root): runs `bioauth pam disable --all` first and stops if it fails, removes the prefix
   and the link; `--purge` also deletes `/etc/bioauth` and `/var/lib/bioauth`.
 
-## 13. Logging
+## 13. Desktop window and root helper
+
+See HLD section 9 for the split. `core`, `face`, `storage`, `admin` and `cli` never import `bioauth.gui` or PySide6 at
+module level; `bioauth gui` imports it lazily and prints how to install it if it is missing (exit 2).
+
+### EnrollSession — `face/enroll.py`
+Pure state machine: no camera, no sleeping, no printing. The CLI loop and the window both drive it.
+```
+EnrollSession(detector, embedder, *, limits: EnrollLimits, existing=(), n=8)
+  .process(frame, now) -> EnrollUpdate
+  .vectors  .model_id  .done
+EnrollUpdate(faces, step, total, title, hint, hold, state, captured, done)
+  state: "waiting" | "holding" | "captured" | "multiple" | "done" ; hold: 0..1 ; faces: list[FaceBox]
+```
+- Steps: straight, slight left, slight right, chin up, chin down, closer, back, smile. Step 1 records the neutral
+  yaw, pitch and face ratio. Later targets are offsets from it. Signs follow the raw (unmirrored) image: turning to
+  the user's own left raises `yaw`; chin up lowers `pitch`.
+- All samples must stay inside the loosened unlock pose limits (`POSE_LOOSEN`) and above `min_face_ratio`.
+- A pose must be held for `HOLD_SECONDS` = 1.0; gaps up to 0.25 s do not reset it. The sample is the frame that completes
+  the hold.
+- It cannot get stuck: after `RELAX_AFTER` = 12 s on one step, any pose inside the limits counts, and the near-duplicate
+  limit goes from 0.95 to 0.985. The caller owns the overall timeout.
+- Every sample after the first needs cosine ≥ `SAME_PERSON_MIN` = 0.363 (SFace's published threshold) to the first. When
+  adding, the first sample must also reach it against an existing one.
+- Several faces: state `multiple`, the hold resets.
+
+### Samples — `face/samples.py`
+`BATCH = 8`, `MAX_SAMPLES = 24`.
+- `check_batch(vectors, model_id, expected_model_id, existing=None)` → list of float32 arrays, or `EnrollmentError`:
+  matching model, exactly `BATCH` vectors, equal non-zero dimension (at most 4096), finite, unit length ± 1e-3, no
+  pair above 0.995, all ≥ `SAME_PERSON_MIN` to the first, and with `existing` the same dimension and same person.
+- `merge(existing, batch, *, user, model_id, now)` → `FaceTemplateSet`. Appends a batch; while the total is above
+  `MAX_SAMPLES`, drops the oldest added batch. `batches[0]` is the base and is never dropped; if the base alone leaves
+  no room, it raises and asks for a re-enrollment.
+- `FaceTemplateSet.batches: list[int]` is stored in `face.json` as an optional key, so `format_version` stays 1 and older
+  code still reads the file. Missing or inconsistent → everything counts as the base.
+
+### Config fields and edits — `admin/fields.py`, `admin/config_edit.py`
+`FIELDS`: tuple of `Field(key, tab, label, help, kind, editable, minimum, maximum, step, choices, unit)`, with dotted keys
+such as `face.match_threshold`. Tabs: General, Policy, Face, Liveness, Cameras. The window renders it; the helper enforces it.
+
+| Editable | Limits set by the window and helper (on top of `parse_config`) |
+|---|---|
+| `general.timeout_seconds`, `general.no_face_abort_seconds`, `general.log_level` | 1–30 s, 0.5–30 s |
+| `face.match_threshold`, `face.consecutive_matches` | 0.40–0.95, 2–20 |
+| `face.min_brightness`, `max_yaw`, `pitch_min`, `pitch_max`, `min_face_ratio` | 0–255, 0.05–0.40, 0.20–0.80 (both pitch keys), 0.10–0.60 |
+| `face.liveness.threshold`, `frames`, `max_failures` | 0.50–0.99, 3–20, 1–5 |
+| `face.camera.devices` (only for type `opencv`) | non-empty, no duplicates; each entry already in the file or present in `/dev/v4l/by-id` |
+
+Everything else is read-only. `apply_changes(path, changes, base_sha256, …)`: refuse unknown, locked or out-of-range
+keys and wrong types → file and directory must be root-owned → the hash must match the file the window loaded (else
+"changed on disk, reload") → edit with tomlkit → `parse_config` on the result → write `config.toml.bak` → atomic replace,
+0644. Any failure leaves the file untouched.
+
+### Protocol — `admin/protocol.py`
+One JSON object per line, UTF-8. Requests are limited to 64 KiB, answers to 256 KiB. An oversized or malformed request
+gets an error answer (`id` null) and the helper exits.
+```
+→ {"id": 1, "cmd": "status"}
+← {"id": 1, "ok": true, "data": {...}}   |   {"id": 1, "ok": false, "error": "message for the user"}
+← {"id": 7, "event": "frame", "data": {...}}      # only while test_unlock runs
+```
+On start the helper sends `{"id": 0, "event": "ready", "data": {"protocol": 1}}`, or an `ok: false` line and exits.
+
+| `cmd` | Arguments | Notes |
+|---|---|---|
+| `status` | – | `enrolled`, `samples`, `batches`, `created`, `model_ok`, `services` {name: {rule, enabled}} |
+| `save_samples` | `model_id`, `vectors`, `mode` = `replace` / `add` | `check_batch`, then `merge` or a new set |
+| `remove_samples` | – | |
+| `save_config` | `changes`, `base_sha256` | answers with the new hash |
+| `test_unlock` | – | real `FaceModality` with the configured timeout; frame events, then outcome, score, detail, ms |
+| `cancel` | – | cancels a running test; always accepted |
+| `set_service` | `service`, `enabled` | display-manager services only; enabling needs rule `lockscreen_only` and a usable enrollment |
+
+Unknown commands, and missing, extra or wrongly typed arguments, are errors.
+
+### Helper — `admin/helper.py`
+- Needs euid 0 and `PKEXEC_UID`; the uid must exist and not be 0. No other user, path or environment input is accepted:
+  config is `DEFAULT_PATH`, root-owned. Sets a fixed `PATH`, umask 077 and drops `BIOAUTH_CONFIG`.
+- Refuses to start with `polkit-1 = "allow"`. If the config is missing or invalid it still runs, but only `status`,
+  `remove_samples`, `cancel` and disabling a service work (PAM cannot unlock with an invalid config either).
+- The main thread reads stdin with a 5 minute idle limit; a running test counts as activity. `test_unlock` runs in a
+  worker thread; other commands meanwhile answer "busy". End of input cancels the test and exits.
+- Frame events: the frame as a JPEG at most 320 px wide (base64), at most 10 per second, face boxes in the scaled
+  coordinates, score and gate. They use a separate `FaceModality.on_view` hook; `on_frame` stays numbers only.
+- Each change is logged to syslog (`gui-helper user=… action=… result=…`), never vectors, frames or config values.
+- polkit action `org.bioauth.gui-helper`: `allow_any` and `allow_inactive` = `no`, `allow_active` = `auth_admin`, bound to
+  the venv's `bioauth` path and first argument `gui-helper`.
+
+### Window — `gui/`
+- Two columns: config tabs on the left; camera, actions, progress, system card and messages on the right. Below 900 px
+  one column, camera first. System light/dark, sizes from tokens in device-independent pixels.
+- `CameraView.set_view(image, boxes, info)`: mirrored preview, corner-bracket box, label `Face 0.93 · hint`, border
+  filling with `hold`, flash on capture. Green for one usable face, amber for several. Box position is smoothed.
+- `CameraWorker` (QThread) owns camera and models. Modes: idle, preview, enroll, trial. After capture, the trial runs
+  the matcher and liveness on live frames against the new vectors. A failed match blocks saving; low liveness only warns.
+- The camera is released when the application is not active, when hidden or closed, and before `test_unlock`. The helper
+  then has the camera to itself; losing focus during a test cancels it.
+- Enabling the switch shows the recovery steps from `docs/RECOVERY.md` and asks for confirmation.
+
+### Window and helper failure table
+
+| Situation | Result |
+|---|---|
+| polkit prompt dismissed or wrong password | Message; nothing changed; the next action asks again |
+| Helper exits (idle, crash) | Current action fails with a message; the next action starts a new helper |
+| Config edited outside the window | Save refused; Reload offered |
+| Camera busy or missing | Message in the camera view with Retry; config and switch keep working |
+| Model file missing | Message naming the file; config and switch keep working |
+| No display, or PySide6 not installed | `error: …`, exit 2 |
+
+## 14. Logging
 
 stdlib `logging` → `SysLogHandler("/dev/log")`, ident `bioauth`. One line per attempt:
 `service=… user=… decision=… modality=… outcome=… score=0.52 detail=frames=38_dark=0_noface=2_multi=0_small=4_pose=21_scored=11_best=0.43_live=0.98 ms=840` (`detail` cleaned, at most 160 chars; `live=` appears only when liveness is enabled). Never embeddings, images or env dumps.
 
-## 14. Testing strategy
+## 15. Testing strategy
 
 | Level | What | Needs |
 |---|---|---|
 | Unit (CI) | orchestrator (first-wins, all, cancel, timeout), matcher, policy matrix, config validation, `module:Class` resolution, store permissions/atomicity/username validation, PAM file editing on temp copies | Nothing (fakes) |
 | Liveness (CI) | modality flow with a fake `LivenessChecker` (pass, low score, retries, errors, NaN, disabled), config defaults and validation, MiniFASNet preprocessing with fake nets | Nothing (fakes) |
 | Installer (CI) | `sh -n` on scripts, model list pinned and fetched, fetch refuses a bad hash (fake curl), installer wants a download tool unless all pinned models verify, doctor reports model files and liveness state | Nothing |
+| Enrollment and samples (CI) | every step, hold, relax, second face, second person; batches, cap, old templates | Nothing (fakes) |
+| Helper (CI) | malformed, oversized, unknown and forbidden requests, root and missing `PKEXEC_UID`, `polkit-1`, idle exit, busy, failed config writes | Nothing (fakes, temp files) |
+| Window (CI) | Qt `offscreen` platform with a fake worker and helper client; skipped without PySide6 | PySide6 |
 | Model (opt-in, `-m models`) | YuNet on a blank frame, SFace embedding, MiniFASNet loads and scores in 0..1, a missing model is a `ConfigError` | Downloaded models |
 | Manual | `bioauth test`, `pamtester` on a throwaway service, fallback with the camera unplugged/busy/not enrolled | Hardware, root |

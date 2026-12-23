@@ -7,7 +7,7 @@ This file is the single source of truth for agent rules in this repo. `CLAUDE.md
 The core is hardware-agnostic. Cameras, face models, template storage and fingerprint backends sit behind
 small interfaces, and config picks the concrete classes. See `docs/HLD.md` and `docs/LLD.md`.
 
-- Language: Python ≥ 3.11. Layout: `src/bioauth/{core,face,fingerprint,storage,cli}`, tests in `tests/`.
+- Language: Python ≥ 3.11. Layout: `src/bioauth/{core,face,fingerprint,storage,cli,admin,gui}`, tests in `tests/`.
 - Keep it modular, not over-engineered. Add an interface only where implementations really differ between users.
   No DI frameworks, no plugin entry-point systems. Out-of-tree adapters are loaded through `module:Class` in config.
 - Code runs as **root inside PAM**. Every failure must fall back to the password (exit non-zero). Never block password auth.
