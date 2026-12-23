@@ -92,6 +92,7 @@ class FaceTemplateSet:
     embeddings: list[np.ndarray]
     created: datetime
     format_version: int = 1
+    batches: list[int]                  # base batch, then added ones; normalised to add up (section 13)
 
 class Outcome(Enum):
     MATCH; NO_MATCH; UNAVAILABLE; TIMEOUT; CANCELLED; ERROR
@@ -338,7 +339,7 @@ pose limits loosened 1.5x. If the existing set uses another `model_id`, `add=Tru
 ## 10. FileTemplateStore — `storage/file_store.py`
 
 - Layout: `<root>/<user>/face.npz` (array `embeddings`, float32) and `<root>/<user>/face.json`
-  (`model_id`, `format_version`, `created`).
+  (`model_id`, `format_version`, `created`, optional `batches`).
 - Username validated against `^[a-z_][a-z0-9_.-]{0,31}$` (and not `.` or `..`), which blocks path traversal.
 - Write: dir 0700, write `*.tmp` 0600 → `fsync` → `os.replace`. Root-owned.
 - Load: refuse a root directory that is not a real directory, not root-owned or group/world-writable, and user dirs or files that are symlinks, not owned by root or accessible by group/others. `np.load(..., allow_pickle=False)`.
@@ -483,8 +484,8 @@ EnrollUpdate(faces, step, total, title, hint, hold, state, captured, done)
 
 ### Samples — `face/samples.py`
 `BATCH = 8`, `MAX_SAMPLES = 24`.
-- `check_batch(vectors, model_id, expected_model_id, existing=None)` → list of float32 arrays, or `EnrollmentError`:
-  matching model, exactly `BATCH` vectors, equal non-zero dimension (at most 4096), finite, unit length ± 1e-3, no
+- `check_batch(vectors, model_id, expected_model_id, existing=None, *, size=BATCH)` → list of float32 arrays, or `EnrollmentError`:
+  matching model, exactly `size` vectors (the helper keeps the default), equal non-zero dimension (at most 4096), finite, unit length ± 1e-3, no
   pair above 0.995, all ≥ `SAME_PERSON_MIN` to the first, and with `existing` the same dimension and same person.
 - `merge(existing, batch, *, user, model_id, now)` → `FaceTemplateSet`. Appends a batch; while the total is above
   `MAX_SAMPLES`, drops the oldest added batch. `batches[0]` is the base and is never dropped; if the base alone leaves

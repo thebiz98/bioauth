@@ -196,3 +196,40 @@ def test_world_writable_root_refused(tmp_path):
     store = FileTemplateStore(str(root), expected_uid=os.getuid())
     with pytest.raises(TemplateError):
         store.load("alice")
+
+
+def _edit_meta(store, **changes):
+    p = store.root / "alice" / "face.json"
+    meta = json.loads(p.read_text())
+    meta.update(changes)
+    p.write_text(json.dumps({k: v for k, v in meta.items() if v is not ...}))
+
+
+def test_batches_roundtrip(store):
+    t = mk(n=5)
+    t.batches = [2, 3]
+    store.save(t)
+    assert store.load("alice").batches == [2, 3]
+    assert json.loads((store.root / "alice" / "face.json").read_text())["format_version"] == 1
+
+
+@pytest.mark.parametrize("n", [3, 16, 30])
+def test_old_template_without_batches_is_all_base(store, n):
+    store.save(mk(n=n))
+    _edit_meta(store, batches=...)
+    assert store.load("alice").batches == [n]
+
+
+@pytest.mark.parametrize("bad", [None, "3", 3, [], [1, 1], [4], [0, 3], [True, 2], [1.5, 1.5], [[3]], {}])
+def test_bad_batches_do_not_lock_out(store, bad):
+    store.save(mk())
+    _edit_meta(store, batches=bad)
+    got = store.load("alice")
+    assert got.batches == [3] and len(got.embeddings) == 3
+
+
+def test_save_normalises_stale_batches(store):
+    t = mk()
+    t.embeddings.append(t.embeddings[0])  # batches no longer add up
+    store.save(t)
+    assert json.loads((store.root / "alice" / "face.json").read_text())["batches"] == [4]

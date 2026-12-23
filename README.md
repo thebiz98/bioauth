@@ -87,9 +87,9 @@ config for the CLI only; `bioauth-pam` always reads `/etc/bioauth/config.toml`. 
 | Command | What it does |
 |---|---|
 | `bioauth doctor [--write-config [--force]]` | Report tools, login sessions, cameras, model checksums, fprintd, display managers, config and store permissions, liveness state. `--write-config` writes `/etc/bioauth/config.toml` (root; refuses to overwrite without `--force`) |
-| `bioauth enroll face [--user U] [--add]` | Capture face samples (embeddings only, no images). `--add` appends to an existing set |
+| `bioauth enroll face [--user U] [--add]` | Capture 8 face samples (embeddings only, no images). `--add` appends them to the existing set; at most 24 are kept (the first enrollment always stays, the oldest added samples are dropped) |
 | `bioauth enroll finger [--user U]` | Runs `fprintd-enroll` |
-| `bioauth list` | Enrolled users and sample counts |
+| `bioauth list` | Enrolled users, sample counts and batches |
 | `bioauth remove face [--user U]` | Delete a user's face template |
 | `bioauth test [--user U] [--service S] [--frames]` | Run the full pipeline without PAM. Prints the policy decision, liveness setting and result. `--frames` prints one line per frame (yaw, pitch, face ratio, score or the rejecting gate, and the liveness score) |
 | `bioauth pam enable <service>` | Add the bioauth block to `/etc/pam.d/<service>` (backup kept as `<service>.bioauth.bak`) |

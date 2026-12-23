@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 
@@ -32,6 +32,13 @@ class Embedding:
     model_id: str
 
 
+def normalize_batches(batches: object, total: int) -> list[int]:
+    """`batches` if it is a list of positive ints adding up to `total`, else everything as one batch."""
+    if isinstance(batches, list) and all(type(n) is int and n > 0 for n in batches) and sum(batches) == total:
+        return list(batches)
+    return [total] if total else []
+
+
 @dataclass
 class FaceTemplateSet:
     """All enrolled embeddings for one user, bound to one embedder model."""
@@ -41,6 +48,11 @@ class FaceTemplateSet:
     embeddings: list[np.ndarray]
     created: datetime
     format_version: int = 1
+    # Sample counts in order: the first enrollment (base), then each added batch. Always adds up.
+    batches: list[int] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.batches = normalize_batches(self.batches, len(self.embeddings))
 
 
 class Outcome(Enum):
