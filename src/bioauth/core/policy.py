@@ -47,6 +47,29 @@ def _session_props(sid: str, run) -> dict[str, str] | None:  # noqa: ANN001
     return props
 
 
+# Newer systemd needs --json for list-sessions: there --output only affects the
+# journal and the plain table comes back. Older releases only know --output=json.
+_LIST_SESSIONS_CMDS = (
+    ["loginctl", "list-sessions", "--json=short", "--no-pager"],
+    ["loginctl", "list-sessions", "--output=json", "--no-pager"],
+)
+
+
+def list_sessions(run=subprocess.run) -> list:  # noqa: ANN001
+    """Sessions from `loginctl list-sessions` as a JSON list. Raises OSError if no variant works."""
+    for cmd in _LIST_SESSIONS_CMDS:
+        p = run(cmd, capture_output=True, text=True, timeout=2)
+        if p.returncode != 0:
+            continue
+        try:
+            sessions = json.loads(p.stdout)
+        except ValueError:
+            continue
+        if isinstance(sessions, list):
+            return sessions
+    raise OSError("loginctl list-sessions gave no JSON")
+
+
 def has_locked_graphical_session(
     user: str,
     uid: int,
@@ -62,17 +85,7 @@ def has_locked_graphical_session(
     skipped. Returns (None, "loginctl unavailable") if loginctl fails or prints bad JSON.
     """
     try:
-        p = run(
-            ["loginctl", "list-sessions", "--output=json", "--no-pager"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-        if p.returncode != 0:
-            return None, "loginctl unavailable"
-        sessions = json.loads(p.stdout)
-        if not isinstance(sessions, list):
-            return None, "loginctl unavailable"
+        sessions = list_sessions(run)
         graphical = False
         for s in sessions:
             if not isinstance(s, dict) or s.get("session") is None:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import getpass
 import hashlib
 import importlib.util
-import json
 import os
 import shutil
 import stat
@@ -174,20 +173,12 @@ def report_sessions(
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> None:
     """List the invoking user's login sessions, so you can see whether the desktop sets LockedHint."""
-    from bioauth.core.policy import _PROPS, _session_props
+    from bioauth.core.policy import _PROPS, _session_props, list_sessions
 
     user = user or os.environ.get("SUDO_USER") or getpass.getuser()
     out(f"sessions of {user} (lockscreen_only needs Class=user, graphical Type, Remote=no, LockedHint=yes):")
     try:
-        p = run(
-            ["loginctl", "list-sessions", "--output=json", "--no-pager"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-        if p.returncode != 0:
-            raise OSError(p.returncode)
-        rows = [s for s in json.loads(p.stdout) if isinstance(s, dict) and s.get("user") == user]
+        rows = [s for s in list_sessions(run) if isinstance(s, dict) and s.get("user") == user]
     except Exception:
         out("  loginctl unavailable")
         return
