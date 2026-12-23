@@ -8,7 +8,8 @@ The core never depends on specific hardware.
 
 ### Non-goals
 - Writing fingerprint sensor drivers. We rely on fprintd/libfprint.
-- Strong anti-spoofing on RGB cameras. RGB face unlock can be fooled by a photo and is a **convenience** feature.
+- Strong anti-spoofing on RGB cameras. The built-in liveness check blocks ordinary photos and makes phone or tablet
+  video harder, but it does not stop masks or targeted attacks. Face unlock stays a **convenience** feature.
 - Replacing the password. The password always remains a working fallback.
 
 ## 2. Key decisions
@@ -19,6 +20,7 @@ The core never depends on specific hardware.
 | PAM integration | `pam_exec.so` runs `bioauth-pam` per attempt | No C module, no daemon, nothing listening; same code path runnable from a terminal |
 | Daemon | Not in v1 | Camera warm-up dominates latency and the camera can't stay open (privacy/LED). The core is entry-point-agnostic, so a daemon can be added later |
 | Face models | OpenCV YuNet (detector, MIT) + SFace (embedder, Apache-2.0), ONNX | No dlib build, permissive licenses, ~100 ms load |
+| Liveness | MiniFASNet V1SE + V2 (Apache-2.0), ONNX, on by default | Blocks ordinary photos with small models and no extra dependency; sits behind a `LivenessChecker` interface so IR or other checkers can replace it |
 | Fingerprint | fprintd over D-Bus | fprintd already abstracts sensor hardware; no extra driver layer |
 | Default scope | Lock screen only | Biometric login doesn't unlock GNOME Keyring/KWallet, and RGB face is spoofable. sudo/polkit are opt-in |
 
@@ -41,19 +43,21 @@ The core never depends on specific hardware.
    FaceModality ── FrameSource   ◄ OpenCVCamera | ReplaySource | <yours>
                 ── FaceDetector  ◄ YuNetDetector | <yours>
                 ── FaceEmbedder  ◄ SFaceEmbedder | <yours>
+                ── LivenessChecker ◄ MiniFASNetLiveness | <yours>
                 ── TemplateStore ◄ FileTemplateStore | <yours>
    FprintdModality ── D-Bus → fprintd → libfprint → sensor
    <your Modality> (e.g. vendor SDK) via "module:Class"
 ```
 
 **Where the interfaces are:** interfaces exist only where implementations really differ between users: camera,
-detector, embedder, template storage and modality. Everything else is concrete code.
+detector, embedder, liveness checker, template storage and modality. Everything else is concrete code.
 
 ## 4. Authentication flow
 
 1. An application (lock screen, sudo, …) runs its PAM stack. `pam_exec` launches `bioauth-pam` as root.
 2. **PolicyGate** decides whether to try at all. Any "no" → exit 1 immediately → password prompt.
-   - The service has a rule in config (absent = disabled).
+   - The service has a rule in config (absent = disabled). Rule `allow` needs nothing more; rule `lockscreen_only`
+     adds the session check below.
    - Not a remote session (`PAM_RHOST` empty) when `skip_remote = true`.
    - The user is not root, unless `allow_root = true`.
    - Rule `lockscreen_only`: the user has a **local graphical logind session that is locked**
@@ -63,13 +67,21 @@ detector, embedder, template storage and modality. Everything else is concrete c
      LockedHint check (weaker) for desktops that do not set it; `bioauth doctor` shows your sessions' values.
 3. **Orchestrator** runs the available modalities in parallel under one deadline (default 4 s).
    `mode = "any"`: the first match wins and the others are cancelled. `mode = "all"`: every modality must match (2FA).
+   Inside the face modality, three layers run in order: the **detector** finds exactly one usable face, the
+   **embedder** matches it to the enrolled templates, and the **liveness checker** scores the same run of matching
+   frames. Before matching, each frame passes cheap gates: not too dark, one face only, face large enough, head
+   roughly frontal. A dark frame is skipped; failing any other gate restarts the run of matching frames. Both the match
+   and the liveness score must pass. A low liveness score starts over with fresh frames, and after `max_failures`
+   rounds the attempt ends as no match. This holds for any adapters configured, but a custom model's quality is its
+   author's responsibility.
 4. Exit 0 → `success=done` → authenticated. Every other outcome (no match, timeout, missing camera, crash) exits
    non-zero → `default=ignore` → the normal password prompt. **bioauth can never block password authentication.**
 
 ## 5. Enrollment
 
-- `sudo bioauth enroll face [--user <user>] [--add]` captures several quality-checked frames and stores **face
-  embeddings only (no images)**, tagged with the embedder's `model_id`. Changing the model forces re-enrollment.
+- `sudo bioauth enroll face [--user <user>] [--add]` captures several quality-checked frames (one face, not too dark,
+  not blurry, large enough, near frontal, not a near-duplicate) and stores **face embeddings only (no images)**,
+  tagged with the embedder's `model_id`. Changing the model forces re-enrollment.
 - `bioauth enroll finger` hands off to `fprintd-enroll`. fprintd owns fingerprint templates.
 
 ## 6. Onboarding (using the scaffold on your machine)
@@ -79,8 +91,11 @@ detector, embedder, template storage and modality. Everything else is concrete c
    desktop/display manager, then writes `/etc/bioauth/config.toml`.
 3. `sudo bioauth enroll face`, then `sudo bioauth test`.
 4. Dry run with `pamtester` against a throwaway PAM service.
-5. `sudo bioauth pam enable <service>` (e.g. `gdm-password`). Reversible with `pam disable`.
-6. Unusual hardware: implement the relevant interface and reference it as `type = "yourpkg.module:YourClass"`.
+5. `sudo bioauth pam enable <service>` (e.g. `gdm-password`) adds the block before `@include common-auth` (or the first
+   `auth` line) and keeps a `.bioauth.bak` copy. Reversible with `pam disable`.
+6. After a distribution or Python upgrade, re-run `scripts/install.sh`: it rebuilds the venv and keeps config and
+   enrolled templates.
+7. Unusual hardware: implement the relevant interface and reference it as `type = "yourpkg.module:YourClass"`.
 
 ## 7. Security model
 
@@ -91,8 +106,11 @@ detector, embedder, template storage and modality. Everything else is concrete c
 - **Fail open to password only.** All exceptions become "not authenticated". A hard `alarm()` backstop bounds runtime.
 - Remote sessions are skipped. Root is refused by default. Services are allow-listed.
 - Logs go to syslog/journal: decision, modality, score, duration. Never embeddings or images.
-- RGB face unlock is spoofable by a photo, and the README says so prominently. Mitigations: lock-screen-only default,
-  consecutive-frame matching, IR cameras through the same `FrameSource` interface, and a future liveness hook.
+- RGB face unlock is spoofable, and the README says so prominently. Mitigations: lock-screen-only default,
+  consecutive-frame matching, a liveness check on by default (it blocks ordinary photos, makes phone or tablet video
+  harder, and does not stop masks or targeted attacks), and IR cameras through the same `FrameSource` interface.
+  A missing liveness model, an error or an invalid score in the checker means the password, never a skipped check;
+  only an explicit `[face.liveness] enabled = false` turns it off (`bioauth doctor` warns about that).
 
 ## 8. Known limitations
 
@@ -103,10 +121,13 @@ detector, embedder, template storage and modality. Everything else is concrete c
 - `lockscreen_only` requires systemd-logind, and a desktop that sets `LockedHint` on lock (else set `policy.require_locked = false`).
 - If the display manager runs its own fingerprint conversation (`pam_fprintd`), the device may be busy. Disable
   `pam_fprintd` for services where bioauth handles fingerprint.
+- The built-in liveness models expect colour frames. Infrared cameras may need their own `LivenessChecker`, or
+  `enabled = false`. Liveness adds a few frames of latency and can reject real faces in poor light; tune
+  `face.liveness.threshold` with `bioauth test --frames`.
 - Biometric authentication doesn't unlock GNOME Keyring/KWallet, which need the password.
 - The pose gate estimates **head pose**, not where the eyes are looking. With YuNet's 5 landmarks, turning the head
   away is rejected, but looking sideways with the head straight is not.
 
 ## 9. Future work
 
-Eye-gaze check (needs an eye-landmark model), liveness hook (blink/motion challenge), optional daemon entry point, distro packages (.deb/AUR), more adapters.
+Eye-gaze check (needs an eye-landmark model), stronger liveness (blink/motion challenge, depth or IR checkers), optional daemon entry point, distro packages (.deb/AUR), more adapters.
