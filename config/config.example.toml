@@ -50,6 +50,17 @@ min_score = 0.8
 type = "sface"
 model = "/opt/bioauth/models/face_recognition_sface_2021dec.onnx"
 
+# Anti-spoofing. On by default, even if this section is missing; only enabled = false turns it off.
+# Without it a printed or on-screen photo can unlock. Keep it for lock-screen use.
+[face.liveness]
+enabled = true
+threshold = 0.95             # 0-1; higher = stricter (more real faces rejected), lower = more spoofs accepted
+frames = 5                   # consecutive frames that must match and be scored
+max_failures = 2             # failed liveness rounds before giving up (password prompt)
+type = "minifasnet"          # or "module:Class" for your own LivenessChecker (see README)
+model_v1se = "/opt/bioauth/models/MiniFASNetV1SE.onnx"
+model_v2 = "/opt/bioauth/models/MiniFASNetV2.onnx"
+
 [face.store]
 type = "file"
 root = "/var/lib/bioauth"

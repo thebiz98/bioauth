@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -21,7 +22,12 @@ BY_ID_DIR = "/dev/v4l/by-id"
 MODELS_DIR = "/opt/bioauth/models"
 STORE_ROOT = "/var/lib/bioauth"
 PAM_DIR = "/etc/pam.d"
-MODEL_FILES = ("face_detection_yunet_2023mar.onnx", "face_recognition_sface_2021dec.onnx")
+MODEL_FILES = (
+    "face_detection_yunet_2023mar.onnx",
+    "face_recognition_sface_2021dec.onnx",
+    "MiniFASNetV1SE.onnx",
+    "MiniFASNetV2.onnx",
+)
 DISPLAY_MANAGERS = {"gdm-password": "gdm", "sddm": "sddm", "lightdm": "lightdm"}
 
 CONFIG_TEMPLATE = """\
@@ -69,6 +75,16 @@ min_score = 0.8
 [face.embedder]
 type = "sface"
 model = "/opt/bioauth/models/face_recognition_sface_2021dec.onnx"
+
+[face.liveness]
+# Anti-spoofing: the matching frames must also look like a live face. Without it a photo can unlock.
+enabled = true
+threshold = 0.95               # 0-1, higher = stricter; lower it if you are rejected too often
+frames = 5                     # consecutive frames that must match and be scored
+max_failures = 2               # failed liveness rounds before giving up (password prompt)
+type = "minifasnet"            # or "module:Class" for your own LivenessChecker
+model_v1se = "/opt/bioauth/models/MiniFASNetV1SE.onnx"
+model_v2 = "/opt/bioauth/models/MiniFASNetV2.onnx"
 
 [face.store]
 type = "file"
@@ -196,6 +212,26 @@ def report_sessions(
         out(f"  {sid}: " + " ".join(f"{k}={props.get(k, '?')}" for k in _PROPS))
 
 
+def report_liveness(out: Callable[[str], None], cfg, section_present: bool) -> None:
+    """Say whether anti-spoofing is on. A config without [face.liveness] has it on by default."""
+    live = getattr(cfg.face, "liveness", None)
+    if live is None:
+        return
+    if not live.enabled:
+        out("liveness: WARNING: disabled ([face.liveness] enabled = false); photos can unlock")
+        return
+    how = "" if section_present else " (default: no [face.liveness] section, so it is on)"
+    out(f"liveness: on, type {live.component.type}, threshold {live.threshold}{how}")
+
+
+def _has_liveness_section(path: Path) -> bool:
+    try:
+        face = tomllib.loads(path.read_text()).get("face")
+    except (OSError, ValueError):
+        return False
+    return isinstance(face, dict) and "liveness" in face
+
+
 def _mode_str(st: os.stat_result) -> str:
     return f"{stat.S_IMODE(st.st_mode):04o} uid={st.st_uid}"
 
@@ -271,10 +307,12 @@ def run_doctor(
         try:
             check_root_owned(cfg_p)
             check_root_owned(cfg_p.parent)
-            load_config(cfg_p)
+            cfg = load_config(cfg_p)
             out(f"config {cfg_p}: present, permissions OK, parses")
         except ConfigError as e:
             out(f"config {cfg_p}: PROBLEM: {e}")
+        else:
+            report_liveness(out, cfg, _has_liveness_section(cfg_p))
     else:
         out(f"config {cfg_p}: not found (create with `sudo bioauth doctor --write-config`)")
 

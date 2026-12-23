@@ -152,3 +152,53 @@ def test_new_face_gate_defaults_and_overrides():
 def test_bad_face_gate_values(face):
     with pytest.raises(ConfigError):
         parse_config({"face": face})
+
+
+def test_liveness_defaults_on():
+    lv = parse_config({}).face.liveness
+    assert (lv.enabled, lv.threshold, lv.frames, lv.max_failures) == (True, 0.95, 5, 2)
+    assert lv.component.type == "minifasnet"
+    assert set(lv.component.options) == {"model_v1se", "model_v2"}
+    assert parse_config({"face": {"liveness": {}}}).face.liveness == lv
+
+
+def test_liveness_partial_sections():
+    lv = parse_config({"face": {"liveness": {"enabled": False}}}).face.liveness
+    assert lv.enabled is False and lv.component.type == "minifasnet"
+    lv = parse_config({"face": {"liveness": {"threshold": 0.9, "frames": 3}}}).face.liveness
+    assert (lv.threshold, lv.frames, lv.component.type) == (0.9, 3, "minifasnet")
+
+
+def test_liveness_component_merging():
+    lv = parse_config({"face": {"liveness": {"type": "minifasnet", "model_v2": "/x/v2.onnx"}}}).face.liveness
+    assert lv.component.options["model_v2"] == "/x/v2.onnx"
+    assert lv.component.options["model_v1se"].endswith("MiniFASNetV1SE.onnx")
+    lv = parse_config({"face": {"liveness": {"type": "my.mod:Live", "a": 1, "threshold": 0.8}}}).face.liveness
+    assert lv.component.type == "my.mod:Live" and lv.component.options == {"a": 1}
+    assert lv.threshold == 0.8
+
+
+@pytest.mark.parametrize(
+    "liveness",
+    [
+        {"model_v2": "/x"},  # options without a type
+        {"threshold": 0},
+        {"threshold": 1},
+        {"threshold": "high"},
+        {"frames": 0},
+        {"frames": 21},
+        {"frames": 2.5},
+        {"max_failures": 0},
+        {"max_failures": 11},
+        {"enabled": "yes"},
+        "nope",
+    ],
+)
+def test_liveness_invalid(liveness):
+    with pytest.raises(ConfigError):
+        parse_config({"face": {"liveness": liveness}})
+
+
+def test_liveness_boundaries_ok():
+    for lv in ({"frames": 1, "max_failures": 1, "threshold": 0.01}, {"frames": 20, "max_failures": 10}):
+        parse_config({"face": {"liveness": lv}})

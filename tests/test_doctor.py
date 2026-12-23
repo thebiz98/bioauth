@@ -7,6 +7,11 @@ from bioauth.cli import doctor
 from bioauth.core.config import parse_config
 
 
+@pytest.fixture(autouse=True)
+def _not_root_owned(monkeypatch):
+    monkeypatch.setattr(doctor, "check_root_owned", lambda p: None)
+
+
 @pytest.fixture
 def env(tmp_path):
     by_id = tmp_path / "by-id"
@@ -97,6 +102,51 @@ def test_model_checksums(env):
     assert "sface_2021dec.onnx: CHECKSUM MISMATCH" in text
 
 
+def test_liveness_models_checked(env):
+    md = env["models_dir"]
+    md.mkdir()
+    (md / "MiniFASNetV2.onnx").write_bytes(b"x")
+    env["sums_path"].write_text(f"{'0' * 64}  MiniFASNetV2.onnx\n")
+    _, text = run(env)
+    assert "MiniFASNetV1SE.onnx: MISSING" in text
+    assert "MiniFASNetV2.onnx: CHECKSUM MISMATCH" in text
+
+
+def _config_with(env, extra=""):
+    p = env["config_path"]
+    p.parent.mkdir(parents=True)
+    p.write_text(doctor.render_config([], []).split("[face.liveness]")[0] + extra)
+    return p
+
+
+def test_liveness_reported_on(env):
+    run(env, write_config=True, geteuid=lambda: 0)
+    _, text = run(env, geteuid=lambda: 0)
+    assert "liveness: on, type minifasnet, threshold 0.95" in text
+    assert "default" not in text.split("liveness:")[1].splitlines()[0]
+
+
+def test_liveness_section_missing_is_on_by_default(env):
+    _config_with(env, "[fingerprint]\nenabled = false\n")
+    _, text = run(env)
+    assert "liveness: on" in text and "default" in text
+    assert "WARNING" not in text
+
+
+def test_liveness_disabled_warns(env):
+    _config_with(env, "[face.liveness]\nenabled = false\n")
+    _, text = run(env)
+    assert "liveness: WARNING: disabled" in text and "photo" in text
+
+
+def test_unloadable_config_does_not_crash(env):
+    p = env["config_path"]
+    p.parent.mkdir(parents=True)
+    p.write_text("[face.liveness]\nthreshold = 5\n")
+    rc, text = run(env)
+    assert rc == 0 and "PROBLEM" in text and "liveness:" not in text
+
+
 def test_default_sums_prefers_installed_copy(tmp_path):
     inst = tmp_path / "models.sha256"
     assert doctor._default_sums_path(inst) != inst  # absent: falls back to repo copy or None
@@ -122,6 +172,8 @@ def test_write_config(env):
     assert devs == sorted(devs) and len(devs) == 2
     assert all(d.startswith(str(env["by_id_dir"])) for d in devs)
     assert cfg.policy.services == {"gdm-password": "lockscreen_only"}
+    assert cfg.face.liveness.enabled and cfg.face.liveness.component.type == "minifasnet"
+    assert "model_v1se" in cfg.face.liveness.component.options
 
 
 def test_refuse_overwrite_then_force(env):

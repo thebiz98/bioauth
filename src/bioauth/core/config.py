@@ -60,6 +60,27 @@ def _default_store() -> ComponentCfg:
     return ComponentCfg("file", {"root": "/var/lib/bioauth"})
 
 
+def _default_liveness_component() -> ComponentCfg:
+    return ComponentCfg(
+        "minifasnet",
+        {
+            "model_v1se": "/opt/bioauth/models/MiniFASNetV1SE.onnx",
+            "model_v2": "/opt/bioauth/models/MiniFASNetV2.onnx",
+        },
+    )
+
+
+@dataclass(frozen=True)
+class LivenessCfg:
+    """Anti-spoofing: the frames that matched must also look like a live face."""
+
+    enabled: bool = True
+    threshold: float = 0.95
+    frames: int = 5
+    max_failures: int = 2
+    component: ComponentCfg = field(default_factory=_default_liveness_component)
+
+
 @dataclass(frozen=True)
 class FaceCfg:
     enabled: bool = True
@@ -74,6 +95,7 @@ class FaceCfg:
     detector: ComponentCfg = field(default_factory=_default_detector)
     embedder: ComponentCfg = field(default_factory=_default_embedder)
     store: ComponentCfg = field(default_factory=_default_store)
+    liveness: LivenessCfg = field(default_factory=LivenessCfg)
 
 
 @dataclass(frozen=True)
@@ -143,6 +165,31 @@ def _component(section: Any, where: str, default: ComponentCfg) -> ComponentCfg:
     return ComponentCfg(typ, {k: v for k, v in t.items() if k != "type"})
 
 
+def _liveness(section: Any) -> LivenessCfg:
+    if section is None:
+        return LivenessCfg()
+    t = _table(section, "face.liveness")
+    own = {"enabled", "threshold", "frames", "max_failures"}
+    rest = {k: v for k, v in t.items() if k not in own}
+    default = _default_liveness_component()
+    if not rest:
+        component = default
+    else:
+        component = _component(rest, "face.liveness", default)
+        if component.type == "minifasnet":
+            component = ComponentCfg(component.type, {**default.options, **component.options})
+    threshold = _num(t, "threshold", 0.95, "face.liveness")
+    frames = _int(t, "frames", 5, "face.liveness")
+    max_failures = _int(t, "max_failures", 2, "face.liveness")
+    if not 0 < threshold < 1:
+        raise ConfigError("face.liveness.threshold must be in (0, 1)")
+    if not 1 <= frames <= 20:
+        raise ConfigError("face.liveness.frames must be in [1, 20]")
+    if not 1 <= max_failures <= 10:
+        raise ConfigError("face.liveness.max_failures must be in [1, 10]")
+    return LivenessCfg(_bool(t, "enabled", True, "face.liveness"), threshold, frames, max_failures, component)
+
+
 # ---------------------------------------------------------------- parsing
 
 
@@ -196,6 +243,7 @@ def parse_config(data: dict[str, Any]) -> Config:
             "detector",
             "embedder",
             "store",
+            "liveness",
         },
         "face",
     )
@@ -237,6 +285,7 @@ def parse_config(data: dict[str, Any]) -> Config:
         detector=_component(f.get("detector"), "face.detector", d.detector),
         embedder=_component(f.get("embedder"), "face.embedder", d.embedder),
         store=_component(f.get("store"), "face.store", d.store),
+        liveness=_liveness(f.get("liveness")),
     )
 
     fp = _table(data.get("fingerprint", {}), "fingerprint")

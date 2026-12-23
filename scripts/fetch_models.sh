@@ -1,11 +1,17 @@
 #!/bin/sh
-# Fetch the face models from the OpenCV model zoo and verify them against models/models.sha256.
+# Fetch the face models (OpenCV model zoo, plus the MiniFASNet anti-spoofing models) and verify them
+# against models/models.sha256 before installing any of them.
 # Usage: fetch_models.sh [DEST_DIR]      (default: /opt/bioauth/models)
 set -eu
 
-BASE="https://github.com/opencv/opencv_zoo/raw/main/models"
-FILES="face_detection_yunet/face_detection_yunet_2023mar.onnx
-face_recognition_sface/face_recognition_sface_2021dec.onnx"
+ZOO="https://github.com/opencv/opencv_zoo/raw/main/models"
+# MiniFASNet (Apache-2.0), from minivision-ai/Silent-Face-Anti-Spoofing, ONNX export by yakhyo/face-anti-spoofing
+FAS="https://github.com/yakhyo/face-anti-spoofing/releases/download/weights"
+# one "name url" pair per line
+FILES="face_detection_yunet_2023mar.onnx $ZOO/face_detection_yunet/face_detection_yunet_2023mar.onnx
+face_recognition_sface_2021dec.onnx $ZOO/face_recognition_sface/face_recognition_sface_2021dec.onnx
+MiniFASNetV1SE.onnx $FAS/MiniFASNetV1SE.onnx
+MiniFASNetV2.onnx $FAS/MiniFASNetV2.onnx"
 
 DEST="${1:-/opt/bioauth/models}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,9 +32,8 @@ fetch() {
     fi
 }
 
-for f in $FILES; do
-    name="$(basename "$f")"
-    fetch "$BASE/$f" "$TMP/$name"
+echo "$FILES" | while read -r name url; do
+    fetch "$url" "$TMP/$name"
     want="$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1 }' "$SUMS")"
     [ -n "$want" ] || { echo "no pinned hash for $name" >&2; exit 1; }
     got="$(sha256sum "$TMP/$name" | awk '{ print $1 }')"
@@ -39,8 +44,7 @@ for f in $FILES; do
 done
 
 mkdir -p "$DEST"
-for f in $FILES; do
-    name="$(basename "$f")"
+echo "$FILES" | while read -r name url; do
     chmod 0644 "$TMP/$name"
     mv -f "$TMP/$name" "$DEST/$name"
 done

@@ -2,8 +2,9 @@ import threading
 from datetime import UTC, datetime
 
 import numpy as np
+import pytest
 
-from bioauth.core.config import FaceCfg, GeneralCfg
+from bioauth.core.config import FaceCfg, GeneralCfg, LivenessCfg
 from bioauth.core.types import AuthRequest, FaceTemplateSet, Outcome
 from bioauth.face.modality import FaceModality
 from tests.fakes import (
@@ -11,6 +12,7 @@ from tests.fakes import (
     FakeClock,
     FakeDetector,
     FakeEmbedder,
+    FakeLiveness,
     MemoryStore,
     frontal_landmarks,
     make_box,
@@ -21,7 +23,20 @@ GOOD = (1.0, 0.0)
 BAD = (0.0, 1.0)
 
 
-def build(vectors, frames=None, faces=None, model="fake-model", enrolled=True, tick=0.01, cfg=None, **cam):
+NO_LIVE = FaceCfg(liveness=LivenessCfg(enabled=False))
+
+
+def build(
+    vectors,
+    frames=None,
+    faces=None,
+    model="fake-model",
+    enrolled=True,
+    tick=0.01,
+    cfg=None,
+    liveness=None,
+    **cam,
+):
     frames = frames if frames is not None else [make_frame(128)]
     camera = FakeCamera(frames, repeat_last=True, **cam)
     detector = FakeDetector(faces if faces is not None else [[make_box()]], repeat_last=True)
@@ -30,7 +45,9 @@ def build(vectors, frames=None, faces=None, model="fake-model", enrolled=True, t
     if enrolled:
         store.save(FaceTemplateSet("u", model, [np.array([1.0, 0.0], dtype=np.float32)], datetime.now(UTC)))
     clock = FakeClock(tick=tick)
-    m = FaceModality(camera, detector, embedder, store, cfg or FaceCfg(), GeneralCfg(), clock=clock)
+    m = FaceModality(
+        camera, detector, embedder, store, cfg or NO_LIVE, GeneralCfg(), clock=clock, liveness=liveness
+    )
     return m, camera, embedder
 
 
@@ -244,3 +261,219 @@ def test_on_frame_hook_gets_plain_numbers_and_errors_are_ignored():
     m, cam, _ = build([GOOD])
     m.on_frame = boom
     assert run(m).outcome is Outcome.MATCH
+
+
+# ------------------------------------------------------------------ liveness
+
+
+def live_cfg(**kw):
+    return FaceCfg(liveness=LivenessCfg(**kw))
+
+
+def blive(live, vectors=(GOOD,), cfg=None, **kw):
+    return build(list(vectors), cfg=cfg or live_cfg(), liveness=live, **kw)
+
+
+def test_live_face_matches_and_reports_live_score():
+    live = FakeLiveness([0.99])
+    m, _, _ = blive(live)
+    r = run(m)
+    assert r.outcome is Outcome.MATCH and r.score > 0.99 and "live=0.99" in r.detail
+    assert len(live.calls) == 1 and len(live.calls[0]) == 5  # frames=5 wins over consecutive_matches=2
+
+
+def test_spoof_is_rejected_after_max_failures():
+    live = FakeLiveness([0.10])
+    m, cam, _ = blive(live)
+    r = run(m)
+    assert r.outcome is Outcome.NO_MATCH and r.detail.startswith("spoof suspected")
+    assert "live=0.10" in r.detail and len(live.calls) == 2 and cam.close_calls == 1
+    assert r.score is not None and r.score > 0.99  # the face score, not the liveness score
+
+
+def test_one_failure_then_success():
+    live = FakeLiveness([0.2, 0.99])
+    m, _, emb = blive(live)
+    r = run(m)
+    assert r.outcome is Outcome.MATCH and len(live.calls) == 2
+    assert emb.calls == 10  # the streak restarts after a failure: 5 + 5 frames
+
+
+def test_max_failures_one():
+    m, _, _ = blive(FakeLiveness([0.2, 0.99]), cfg=live_cfg(max_failures=1))
+    assert run(m).outcome is Outcome.NO_MATCH
+
+
+@pytest.mark.parametrize(
+    ("value", "detail"),
+    [
+        (RuntimeError("boom"), "liveness error: RuntimeError"),
+        (float("nan"), "liveness score invalid"),
+        (float("inf"), "liveness score invalid"),
+        (1.5, "liveness score invalid"),
+        (-0.1, "liveness score invalid"),
+        ("0.99", "liveness score invalid"),
+    ],
+)
+def test_bad_liveness_result_is_error(value, detail):
+    m, cam, _ = blive(FakeLiveness([value]))
+    r = run(m)
+    assert r.outcome is Outcome.ERROR and r.detail == detail and cam.close_calls == 1
+
+
+def test_enabled_without_checker_is_error():
+    m, cam, emb = blive(None)
+    r = run(m)
+    assert r.outcome is Outcome.ERROR and r.detail == "liveness checker missing"
+    assert emb.calls == 0 and cam.open_calls == 0
+
+
+def test_disabled_ignores_checker_and_detail():
+    live = FakeLiveness([0.0])
+    m, _, emb = build([GOOD], cfg=live_cfg(enabled=False), liveness=live)
+    r = run(m)
+    assert r.outcome is Outcome.MATCH and emb.calls == 2 and not live.calls and "live=" not in r.detail
+
+
+def test_detail_has_live_dash_before_first_check():
+    m, _, _ = blive(FakeLiveness([0.99]), vectors=[GOOD, BAD], tick=0.5)
+    r = run(m, deadline=20.0)
+    assert r.outcome is Outcome.TIMEOUT and r.detail.endswith("live=-")
+
+
+def test_checker_gets_exactly_the_matching_frames_in_order():
+    frames = [make_frame(100 + i) for i in range(8)]
+    live = FakeLiveness([0.99])
+    m, _, _ = blive(live, frames=frames, cfg=live_cfg(frames=3), vectors=[GOOD])
+    assert run(m).outcome is Outcome.MATCH
+    # consecutive_matches=2, frames=3 -> need 3 matching frames; they are the first three
+    assert [int(f[0, 0, 0]) for f, _ in live.calls[0]] == [100, 101, 102]
+
+
+def test_only_the_last_frames_are_sent():
+    frames = [make_frame(100 + i) for i in range(8)]
+    live = FakeLiveness([0.99])
+    cfg = FaceCfg(consecutive_matches=5, liveness=LivenessCfg(frames=2))
+    m, _, _ = blive(live, frames=frames, cfg=cfg)
+    assert run(m).outcome is Outcome.MATCH
+    assert [int(f[0, 0, 0]) for f, _ in live.calls[0]] == [103, 104]  # streak of 5, last 2 sent
+
+
+def test_non_matching_and_no_face_frames_clear_samples():
+    frames = [make_frame(100 + i) for i in range(10)]
+    faces = [[make_box()], [make_box()], [], [make_box()], [make_box()], [make_box()], [make_box()]]
+    live = FakeLiveness([0.99])
+    # frame 2 has no face; frame 3.. start a new streak (the bad vector below breaks nothing else)
+    m, _, _ = blive(live, frames=frames, faces=faces, cfg=live_cfg(frames=3))
+    assert run(m).outcome is Outcome.MATCH
+    assert [int(f[0, 0, 0]) for f, _ in live.calls[0]] == [103, 104, 105]
+
+
+def test_low_face_score_clears_samples():
+    frames = [make_frame(100 + i) for i in range(10)]
+    live = FakeLiveness([0.99])
+    m, _, _ = blive(live, vectors=[GOOD, GOOD, BAD, GOOD, GOOD, GOOD], frames=frames, cfg=live_cfg(frames=3))
+    assert run(m).outcome is Outcome.MATCH
+    assert [int(f[0, 0, 0]) for f, _ in live.calls[0]] == [103, 104, 105]
+
+
+def test_reused_camera_buffer_does_not_corrupt_samples():
+    buf = make_frame(100)
+
+    class Reuse:
+        n = 0
+        open_calls = 0
+
+        def open(self):
+            pass
+
+        def read(self):
+            buf[:] = 100 + self.n
+            self.n += 1
+            return buf
+
+        def close(self):
+            pass
+
+    live = FakeLiveness([0.99])
+    m, _, _ = blive(live, cfg=live_cfg(frames=3))
+    m.camera = Reuse()
+    assert run(m).outcome is Outcome.MATCH
+    assert [int(f[0, 0, 0]) for f, _ in live.calls[0]] == [100, 101, 102]
+
+
+def test_cancel_during_scoring_is_not_match():
+    cancel = threading.Event()
+    m, _, _ = blive(FakeLiveness([0.99], on_score=cancel.set))
+    assert run(m, cancel=cancel).outcome is Outcome.CANCELLED
+
+
+def test_deadline_passing_during_scoring_is_not_match():
+    m, _, _ = blive(FakeLiveness([0.99]))
+    m.liveness.on_score = lambda: m.clock.sleep(1000)
+    r = run(m, deadline=50.0)
+    assert r.outcome is Outcome.TIMEOUT
+
+
+def test_liveness_diagnostic_is_emitted():
+    events = []
+    m, _, _ = blive(FakeLiveness([0.4, 0.99]))
+    m.on_frame = events.append
+    assert run(m).outcome is Outcome.MATCH
+    checks = [e for e in events if e.get("gate") == "liveness"]
+    assert [e["liveness"] for e in checks] == [0.4, 0.99]
+
+
+def test_score_equal_to_threshold_passes_and_just_below_fails():
+    m, _, _ = blive(FakeLiveness([0.95]), cfg=live_cfg(threshold=0.95))
+    assert run(m).outcome is Outcome.MATCH
+    m, _, _ = blive(FakeLiveness([0.9499]), cfg=live_cfg(threshold=0.95))
+    assert run(m).outcome is Outcome.NO_MATCH
+
+
+@pytest.mark.parametrize(
+    "value", [None, [0.9, 0.9], np.array([0.9, 0.9]), np.float32("nan"), np.array(np.nan), object()]
+)
+def test_odd_checker_return_values_never_match(value):
+    m, _, _ = blive(FakeLiveness([value]))
+    assert run(m).outcome is Outcome.ERROR
+
+
+@pytest.mark.parametrize("value", [np.float32(0.99), np.float64(0.99), np.array(0.99)])
+def test_numpy_scalar_scores_are_accepted(value):
+    m, _, _ = blive(FakeLiveness([value]))
+    assert run(m).outcome is Outcome.MATCH
+
+
+def test_single_frame_liveness_uses_one_sample():
+    live = FakeLiveness([0.99])
+    m, _, _ = blive(live, cfg=FaceCfg(consecutive_matches=1, liveness=LivenessCfg(frames=1)))
+    assert run(m).outcome is Outcome.MATCH and len(live.calls[0]) == 1
+
+
+@pytest.mark.parametrize("frames", [[make_frame(0)], [None]])
+def test_dark_or_missing_frames_never_reach_the_checker(frames):
+    live = FakeLiveness([0.99])
+    m, _, _ = blive(live, frames=frames, tick=0.5)
+    assert run(m, deadline=20.0).outcome is Outcome.TIMEOUT and not live.calls
+
+
+def test_base_exception_from_checker_is_not_a_match():
+    def interrupt():
+        raise KeyboardInterrupt
+
+    m, cam, _ = blive(FakeLiveness([0.99], on_score=interrupt))
+    with pytest.raises(KeyboardInterrupt):
+        run(m)
+    assert cam.close_calls == 1  # camera still released
+
+
+def test_checker_mutating_its_samples_cannot_pass_a_failed_check():
+    def wipe(live=None):
+        for call in live.calls:
+            call.clear()
+
+    live = FakeLiveness([0.1])
+    live.on_score = lambda: wipe(live)
+    m, _, _ = blive(live)
+    assert run(m).outcome is Outcome.NO_MATCH

@@ -15,6 +15,7 @@ BUILTINS: dict[str, dict[str, str]] = {
     },
     "detector": {"yunet": "bioauth.face.detector_yunet:YuNetDetector"},
     "embedder": {"sface": "bioauth.face.embedder_sface:SFaceEmbedder"},
+    "liveness": {"minifasnet": "bioauth.face.liveness_minifasnet:MiniFASNetLiveness"},
     "store": {"file": "bioauth.storage.file_store:FileTemplateStore"},
     "fingerprint": {"fprintd": "bioauth.fingerprint.fprintd:FprintdModality"},
 }
@@ -64,6 +65,9 @@ def build_modalities(cfg: Config) -> list[Any]:
                 detector=build("detector", cfg.face.detector),
                 embedder=build("embedder", cfg.face.embedder),
                 store=build("store", cfg.face.store),
+                liveness=build("liveness", cfg.face.liveness.component)
+                if cfg.face.liveness.enabled
+                else None,
                 face_cfg=cfg.face,
                 general_cfg=cfg.general,
             )

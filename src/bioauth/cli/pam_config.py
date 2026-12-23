@@ -1,6 +1,6 @@
 """Safe, idempotent editing of /etc/pam.d/<service> (LLD section 12).
 
-Deviation from the LLD: the block goes immediately before `@include common-auth` when present
+The block goes immediately before `@include common-auth` when present
 (otherwise before the first `auth` line), so earlier checks such as pam_nologin stay in force.
 """
 
