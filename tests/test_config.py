@@ -128,7 +128,7 @@ def test_new_face_gate_defaults_and_overrides():
         0.15,
         0.35,
         0.75,
-        0.25,
+        0.20,
     )
     f = parse_config({"face": {"max_yaw": 1, "pitch_min": 0.2, "pitch_max": 0.9, "min_face_ratio": 0.5}}).face
     assert (f.max_yaw, f.pitch_min, f.pitch_max, f.min_face_ratio) == (1.0, 0.2, 0.9, 0.5)

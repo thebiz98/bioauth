@@ -90,7 +90,7 @@ class FaceCfg:
     max_yaw: float = 0.15
     pitch_min: float = 0.35
     pitch_max: float = 0.75
-    min_face_ratio: float = 0.25
+    min_face_ratio: float = 0.20
     camera: ComponentCfg = field(default_factory=_default_camera)
     detector: ComponentCfg = field(default_factory=_default_detector)
     embedder: ComponentCfg = field(default_factory=_default_embedder)
@@ -253,7 +253,7 @@ def parse_config(data: dict[str, Any]) -> Config:
     max_yaw = _num(f, "max_yaw", 0.15, "face")
     pitch_min = _num(f, "pitch_min", 0.35, "face")
     pitch_max = _num(f, "pitch_max", 0.75, "face")
-    min_ratio = _num(f, "min_face_ratio", 0.25, "face")
+    min_ratio = _num(f, "min_face_ratio", 0.20, "face")
     if not 0 < threshold < 1:
         # A threshold <= 0 would accept almost any face; refuse it.
         raise ConfigError("face.match_threshold must be in (0, 1)")

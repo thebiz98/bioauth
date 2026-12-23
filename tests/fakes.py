@@ -31,6 +31,15 @@ def frontal_landmarks(x: float, y: float, w: float, h: float) -> np.ndarray:
     return np.array([(x + fx * w, y + fy * h) for fx, fy in pts], dtype=np.float32)
 
 
+def pose_landmarks(
+    x: float, y: float, w: float, h: float, yaw: float = 0.0, pitch: float = 0.5
+) -> np.ndarray:
+    """Like `frontal_landmarks`, with the nose placed to give this yaw and pitch."""
+    lm = frontal_landmarks(x, y, w, h)
+    lm[2] = (x + (0.5 + 0.4 * yaw) * w, y + (0.35 + 0.4 * pitch) * h)
+    return lm
+
+
 def make_box(
     x: int = 10,
     y: int = 10,
