@@ -16,7 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 fingerprint = ["jeepney>=0.8"]
-dev = ["pytest>=8", "ruff>=0.5"]
+gui = ["PySide6-Essentials>=6.6", "tomlkit>=0.12"]
+dev = ["pytest>=8", "ruff>=0.5", "tomlkit>=0.12"]
 
 [project.scripts]
 bioauth = "bioauth.cli.main:main"
