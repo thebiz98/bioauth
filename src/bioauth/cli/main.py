@@ -52,6 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--write-config", action="store_true")
     d.add_argument("--force", action="store_true", help="overwrite an existing config")
 
+    sub.add_parser("gui", help="open the window (run as your normal user)")
     sub.add_parser("gui-helper", help="root side of the window; started by it through pkexec")
 
     pam = sub.add_parser("pam", help="enable/disable bioauth for a PAM service")
@@ -62,6 +63,25 @@ def build_parser() -> argparse.ArgumentParser:
         if action != "enable":
             sp.add_argument("--all", action="store_true", dest="all_services")
     return p
+
+
+def _cmd_gui(args: argparse.Namespace) -> int:
+    """The window runs as the user and reads only the default config, like its helper."""
+    if args.config is not None:
+        print("error: gui does not accept --config", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        from bioauth.gui import app
+    except ImportError as e:
+        if (e.name or "").split(".")[0] != "PySide6" and "PySide6" not in str(e):
+            raise
+        print(
+            f"error: the window needs PySide6, which can't be imported ({e}); "
+            "install it with: pip install 'bioauth[gui]'",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+    return app.run(["bioauth"])
 
 
 def default_user(env: Mapping[str, str], getuser: Callable[[], str] = getpass.getuser) -> str:
@@ -238,6 +258,8 @@ def main(
         from bioauth.admin import helper
 
         return helper.run()
+    if args.cmd == "gui":
+        return _cmd_gui(args)
     try:
         if args.cmd == "doctor":
             return doctor_fn(args.write_config, force=args.force)

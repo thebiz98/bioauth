@@ -5,13 +5,16 @@ from __future__ import annotations
 from collections import deque
 from datetime import datetime
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPen, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
+    QLayoutItem,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -240,18 +243,111 @@ class FormRow(QWidget):
         self.error.setVisible(bool(text))
         self._describe()
 
-    def set_locked(self, reason: str | None) -> None:
-        """`None` unlocks; a string disables the editor and shows why."""
+    def set_locked(self, reason: str | None, *, show: bool = True) -> None:
+        """`None` unlocks; a string disables the editor and says why. Without `show` the reason is only
+        in the accessible description, for rows whose group states it once."""
         locked = reason is not None
         self.editor.setEnabled(not locked)
         self.reason.setText(reason or "")
-        self.reason.setVisible(locked)
-        self.lock_icon.setVisible(locked)
+        self.reason.setVisible(locked and show)
+        self.lock_icon.setVisible(locked and show)
         self._describe()
 
     def _describe(self) -> None:
         parts = (self._tooltip, self.reason.text(), self.error.text())
         self.editor.setAccessibleDescription(". ".join(part for part in parts if part))
+
+
+class FlowLayout(QLayout):
+    """Left to right, wrapping onto new lines, so a row of buttons fits any width and font."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[QLayoutItem] = []
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(current_theme().metrics.spacing.s)
+
+    def addItem(self, item: QLayoutItem) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> QLayoutItem | None:
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int) -> QLayoutItem | None:
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._arrange(QRect(0, 0, width, 0), apply=False)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        self._arrange(rect, apply=True)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        return size
+
+    def _arrange(self, rect: QRect, *, apply: bool) -> int:
+        x, y, line = rect.x(), rect.y(), 0
+        gap = self.spacing()
+        for item in self._items:
+            if item.isEmpty():
+                continue
+            hint = item.sizeHint()
+            if x > rect.x() and x + hint.width() > rect.right() + 1:
+                x, y, line = rect.x(), y + line + gap, 0
+            if apply:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + gap
+            line = max(line, hint.height())
+        return y + line - rect.y()
+
+
+class ConfirmDialog(QDialog):
+    """A yes/no question. Cancel is the default, and it never blocks: call `open`."""
+
+    def __init__(self, title: str, text: str, action: str, parent: QWidget, *, danger: bool = False) -> None:
+        super().__init__(parent)
+        m = current_theme().metrics
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.heading = Heading(title)
+        self.text = QLabel(text)
+        self.text.setTextFormat(Qt.TextFormat.PlainText)
+        self.text.setWordWrap(True)
+        self.accept_button = (DangerButton if danger else PrimaryButton)(action)
+        self.cancel_button = SecondaryButton("Cancel")
+        self.accept_button.clicked.connect(self.accept)
+        self.cancel_button.clicked.connect(self.reject)
+        for button in (self.accept_button, self.cancel_button):
+            button.setAutoDefault(False)
+        self.cancel_button.setAutoDefault(True)
+        self.cancel_button.setDefault(True)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.accept_button)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(m.spacing.xl, m.spacing.l, m.spacing.xl, m.spacing.l)
+        layout.setSpacing(m.spacing.m)
+        layout.addWidget(self.heading)
+        layout.addWidget(self.text)
+        layout.addLayout(buttons)
+        width = min(m.type.body * 34, max(parent.width() - 2 * m.spacing.xl, m.type.body * 20))
+        self.setFixedWidth(width)
+        self.setMinimumHeight(layout.totalHeightForWidth(width))
+        self.cancel_button.setFocus()
 
 
 class MessageLog(QPlainTextEdit):
@@ -271,6 +367,14 @@ class MessageLog(QPlainTextEdit):
             Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
         )
         self.setAccessibleName("Messages")
+
+    def sizeHint(self) -> QSize:
+        """A few lines; the layout gives it whatever height is left over."""
+        px = current_theme().metrics.type.body
+        return QSize(px * 20, px * 7)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
 
     def add(self, level: str, text: str, now: datetime | None = None) -> None:
         if level not in self.LEVELS:
