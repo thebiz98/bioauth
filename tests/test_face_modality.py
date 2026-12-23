@@ -240,6 +240,16 @@ def test_detail_counters_and_best_on_timeout_and_no_match():
     assert r.outcome is Outcome.NO_MATCH and "noface=" in r.detail and "best=-" in r.detail
 
 
+def test_detail_names_the_camera_used_if_known():
+    for vectors, outcome in (([GOOD], Outcome.MATCH), ([BAD], Outcome.TIMEOUT)):
+        m, cam, _ = build(vectors)
+        assert "cam=" not in run(m, deadline=1.0).detail
+        m, cam, _ = build(vectors)
+        cam.position = 2
+        r = run(m, deadline=1.0)
+        assert r.outcome is outcome and r.detail.endswith(" cam=2")
+
+
 def test_present_but_turned_face_does_not_trigger_no_face_abort():
     m, cam, _ = build([GOOD], faces=[[turned_box()]], tick=0.5)  # abort after 2 s of no face
     r = run(m, deadline=20.0)

@@ -59,6 +59,7 @@ class OpenCVCamera:
         self.fourcc = fourcc
         self._factory = capture_factory or _default_factory
         self._cap: Any = None
+        self.position: int | None = None  # 1-based place in `devices` of the open camera, for the log
 
     def _try(self, path: str) -> Any | None:
         import cv2
@@ -91,10 +92,10 @@ class OpenCVCamera:
     def open(self) -> None:
         if self._cap is not None:
             return
-        for path in self.devices:
+        for position, path in enumerate(self.devices, 1):
             cap = self._try(path)
             if cap is not None:
-                self._cap = cap
+                self._cap, self.position = cap, position
                 break
         else:
             raise DeviceUnavailable(f"no camera could be opened ({len(self.devices)} tried)")
@@ -112,6 +113,7 @@ class OpenCVCamera:
 
     def close(self) -> None:
         cap, self._cap = self._cap, None
+        self.position = None
         if cap is not None:
             with contextlib.suppress(Exception):
                 cap.release()

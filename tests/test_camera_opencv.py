@@ -49,7 +49,7 @@ def test_first_fails_second_works():
     f, tried = factory(caps)
     cam = OpenCVCamera(["a", "b"], warmup_frames=0, capture_factory=f)
     cam.open()
-    assert tried == ["a", "b"]
+    assert tried == ["a", "b"] and cam.position == 2
     assert caps["a"].released == 1
     assert cam.read() is not None
 
@@ -96,7 +96,7 @@ def test_close_idempotent_and_read_after_close():
     cam.open()
     cam.close()
     cam.close()
-    assert cap.released == 1
+    assert cap.released == 1 and cam.position is None
     assert cam.read() is None
 
 
