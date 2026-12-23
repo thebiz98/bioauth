@@ -112,6 +112,7 @@ class FaceModality:
         live: float | None = None
         best: float | None = None
         last_face = self.clock()
+        cam = getattr(self.camera, "position", None)  # optional: which configured camera opened
         n = dict.fromkeys(("frames", "dark", "noface", "multi", "small", "pose", "scored"), 0)
 
         def detail() -> str:
@@ -119,7 +120,7 @@ class FaceModality:
             out = " ".join(f"{k}={v}" for k, v in n.items()) + f" best={b}"
             if lv.enabled:
                 out += f" live={live:.2f}" if live is not None else " live=-"
-            return out
+            return out if cam is None else f"{out} cam={cam}"
 
         while not cancel.is_set() and self.clock() < req.deadline:
             if self.on_view is not None:

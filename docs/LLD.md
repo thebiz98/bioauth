@@ -262,6 +262,7 @@ Checks run in this order, and the first failure returns `(False, reason)`:
 `__init__(devices: list[str], width=640, height=480, warmup_frames=5, open_timeout=1.5, fourcc="MJPG")`.
 `open()` tries each device in order with `cv2.VideoCapture(path, cv2.CAP_V4L2)`. The first one that delivers a frame
 within `open_timeout` wins. If none does → `DeviceUnavailable`. After opening it reads and discards `warmup_frames` frames. Grayscale/IR frames are converted to BGR. `close()` releases the device.
+`position` is the 1-based place in `devices` of the open camera (`None` when closed). The log shows it instead of the device path.
 
 ### ReplaySource — `face/camera_replay.py`
 `__init__(path, loop=False)`. `path` is a directory of images (sorted by name) or a video file; `read()` returns `None` at the end unless `loop`. A missing path or empty folder → `DeviceUnavailable`. For tests and offline evaluation.
@@ -327,7 +328,7 @@ finally: camera.close()
 No or several faces, a small face, a bad pose or a low match score clear the sample list, so every scored frame also
 matched the user. The number of frames needed is the larger of `consecutive_matches` and `liveness.frames`.
 Dark frames do not reset the streak. Gated frames still refresh `last_face`, so a present but turned face does not trigger the "no face" abort. Counters
-`frames dark noface multi small pose scored` and the best score are returned as `detail` (integers, one float, and `live=<score>` or `live=-` when liveness is enabled) on
+`frames dark noface multi small pose scored` and the best score are returned as `detail` (integers, one float, and `live=<score>` or `live=-` when liveness is enabled, then `cam=<position>` if the camera has a `position`) on
 MATCH, TIMEOUT and the "no face" NO_MATCH, with `score=best`. An optional `on_frame(dict)` hook receives plain numbers
 per frame (`gate`, `yaw`, `pitch`, `face_ratio`, `score`, and a `liveness` event with the liveness score) and powers `bioauth test --frames`; errors in it are ignored. Any unexpected exception becomes ERROR with the exception name.
 
@@ -638,7 +639,7 @@ needs the `lockscreen_only` rule and, if known, an enrollment. Turning off asks 
 ## 14. Logging
 
 stdlib `logging` → `SysLogHandler("/dev/log")`, ident `bioauth`. One line per attempt:
-`service=… user=… decision=… modality=… outcome=… score=0.52 detail="frames=38 dark=0 noface=2 multi=0 small=4 pose=21 scored=11 best=0.43 live=0.98" ms=840` (`detail` is quoted with its spaces kept; double quotes, backslashes and control characters in it are replaced; at most 160 chars; `live=` appears only when liveness is enabled). Never embeddings, images or env dumps.
+`service=… user=… decision=… modality=… outcome=… score=0.52 detail="frames=38 dark=0 noface=2 multi=0 small=4 pose=21 scored=11 best=0.43 live=0.98 cam=1" ms=840` (`detail` is quoted with its spaces kept; double quotes, backslashes and control characters in it are replaced; at most 160 chars; `live=` appears only when liveness is enabled). Never embeddings, images or env dumps.
 
 ## 15. Testing strategy
 

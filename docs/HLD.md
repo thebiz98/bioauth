@@ -165,3 +165,10 @@ detector, embedder, liveness checker, template storage and modality. Everything 
 ## 10. Future work
 
 Eye-gaze check (needs an eye-landmark model), stronger liveness (blink/motion challenge, depth or IR checkers), optional daemon entry point, distro packages (.deb/AUR), more adapters.
+
+**Hand gesture as an extra layer.** After face match and liveness pass, the user also shows an enrolled hand pose. A palm
+detector and a hand-landmark model give 21 points, compared with the enrolled pose regardless of hand size and position.
+- Optional and off by default. Required in addition to the face, never instead of it; any failure falls back to the password.
+- It helps against photos and ordinary videos of the user. It does not help against someone who saw or recorded the gesture.
+- Start with a prototype outside the unlock path that measures missed and wrongly accepted gestures in good and dim light.
+  Begin with one still pose; a sequence of 2-3 poses could follow.

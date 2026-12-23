@@ -169,7 +169,8 @@ sudo bioauth test --frames     # per-frame gates and, once frames match, the liv
 ```
 
 Run it a few times with your real face (normal and dim light), then while holding up a photo of yourself. The
-liveness score (1.0 = live) is in the detail line as `live=...`. If your own face scores low, try better light, a
+liveness score (1.0 = live) is in the detail line as `live=...`, and `cam=...` is the camera used
+(1 = first in `devices`). If your own face scores low, try better light, a
 face closer to the camera or a higher `face.camera` resolution, or lower `threshold` a little. If a photo scores
 high, raise `threshold` (stricter). `frames` and `max_failures` set how many frames are scored and how many rounds are
 tried. Keep `timeout_seconds` large enough for them.
