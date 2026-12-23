@@ -477,3 +477,26 @@ def test_checker_mutating_its_samples_cannot_pass_a_failed_check():
     live.on_score = lambda: wipe(live)
     m, _, _ = blive(live)
     assert run(m).outcome is Outcome.NO_MATCH
+
+
+def test_on_view_is_called_once_per_frame_with_faces_and_numbers():
+    frames = [None, make_frame(5), make_frame(128), make_frame(128), make_frame(128)]
+    faces = [[], [make_box()]]
+    live = FakeLiveness([0.99])
+    cfg = FaceCfg(liveness=LivenessCfg(frames=2))
+    m, _, _ = build([GOOD], frames=frames, faces=faces, cfg=cfg, liveness=live)
+    seen = []
+    m.on_view = lambda frame, boxes, info: seen.append((len(boxes), info))
+    assert run(m).outcome is Outcome.MATCH
+    assert [(n, i["gate"]) for n, i in seen] == [(0, "dark"), (0, "noface"), (1, None), (1, "liveness")]
+    assert seen[-1][1]["score"] > 0.99 and seen[-1][1]["liveness"] == 0.99
+
+
+def test_on_view_errors_are_ignored():
+    m, _, _ = build([GOOD])
+
+    def boom(*args):
+        raise RuntimeError
+
+    m.on_view = boom
+    assert run(m).outcome is Outcome.MATCH

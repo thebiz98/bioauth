@@ -99,7 +99,7 @@ def _chown_default(path: str | Path, uid: int, gid: int) -> None:
         os.chown(path, uid, gid)
 
 
-def _atomic_write(
+def atomic_write(
     path: Path, data: str, st: os.stat_result, chown: Callable[[str | Path, int, int], None]
 ) -> None:
     tmp = path.with_name(path.name + ".bioauth.tmp")
@@ -173,8 +173,8 @@ def enable(
     new = "".join(lines[:idx]) + block(entry) + "".join(lines[idx:])
     bak = path.with_name(path.name + BAK_SUFFIX)
     if not os.path.lexists(bak):
-        _atomic_write(bak, data, st, chown)
-    _atomic_write(path, new, st, chown)
+        atomic_write(bak, data, st, chown)
+    atomic_write(path, new, st, chown)
     return True
 
 
@@ -192,5 +192,5 @@ def disable(
     if span is None:
         return False
     s, e = span
-    _atomic_write(path, "".join(lines[:s] + lines[e + 1 :]), st, chown)
+    atomic_write(path, "".join(lines[:s] + lines[e + 1 :]), st, chown)
     return True

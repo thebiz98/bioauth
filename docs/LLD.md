@@ -494,8 +494,10 @@ EnrollUpdate(faces, step, total, title, hint, hold, state, captured, done)
   code still reads the file. Missing or inconsistent → everything counts as the base.
 
 ### Config fields and edits — `admin/fields.py`, `admin/config_edit.py`
-`FIELDS`: tuple of `Field(key, tab, label, help, kind, editable, minimum, maximum, step, choices, unit)`, with dotted keys
-such as `face.match_threshold`. Tabs: General, Policy, Face, Liveness, Cameras. The window renders it; the helper enforces it.
+`FIELDS`: tuple of `Field(key, tab, label, help, kind, editable, minimum, maximum, step, choices, unit, reason)`, with
+dotted keys such as `face.match_threshold`. Tabs: General, Policy, Face, Liveness, Cameras. The window renders it; the
+helper enforces it. `reason` says why a locked field is read-only. `current_values(cfg)` gives every field's value,
+`check_value(field, value)` returns "" or the error; both window and helper use them.
 
 | Editable | Limits set by the window and helper (on top of `parse_config`) |
 |---|---|
@@ -509,6 +511,11 @@ Everything else is read-only. `apply_changes(path, changes, base_sha256, …)`: 
 keys and wrong types → file and directory must be root-owned → the hash must match the file the window loaded (else
 "changed on disk, reload") → edit with tomlkit → `parse_config` on the result → write `config.toml.bak` → atomic replace,
 0644. Any failure leaves the file untouched.
+- The config is opened without following symlinks, must be a regular file of at most 256 KiB, and is hashed (SHA-256) and
+  edited from the same bytes. A lock on the directory allows one writer at a time.
+- The parsed result must equal the old data with only the requested keys changed. A missing section is created; a new
+  `[face.camera]` also gets `type = "opencv"`, without which it would be invalid.
+- "Present in `/dev/v4l/by-id`" means the full path of any entry there.
 
 ### Protocol — `admin/protocol.py`
 One JSON object per line, UTF-8. Requests are limited to 64 KiB, answers to 256 KiB. An oversized or malformed request
@@ -518,29 +525,39 @@ gets an error answer (`id` null) and the helper exits.
 ← {"id": 1, "ok": true, "data": {...}}   |   {"id": 1, "ok": false, "error": "message for the user"}
 ← {"id": 7, "event": "frame", "data": {...}}      # only while test_unlock runs
 ```
+Arguments are top-level keys next to `id` and `cmd`. `id` is a positive integer. NaN, infinities, duplicate keys and
+non-objects are malformed.
 On start the helper sends `{"id": 0, "event": "ready", "data": {"protocol": 1}}`, or an `ok: false` line and exits.
 
 | `cmd` | Arguments | Notes |
 |---|---|---|
-| `status` | – | `enrolled`, `samples`, `batches`, `created`, `model_ok`, `services` {name: {rule, enabled}} |
-| `save_samples` | `model_id`, `vectors`, `mode` = `replace` / `add` | `check_batch`, then `merge` or a new set |
+| `status` | – | `enrolled`, `samples`, `batches`, `created`, `model_ok`, `services` {name: {rule, enabled}} (display managers present and services in the config), `config_error`, `store_error` ("" if fine) |
+| `save_samples` | `model_id`, `vectors`, `mode` = `replace` / `add` | `check_batch`, then `merge` or a new set; answers `samples`, `batches` |
 | `remove_samples` | – | |
 | `save_config` | `changes`, `base_sha256` | answers with the new hash |
-| `test_unlock` | – | real `FaceModality` with the configured timeout; frame events, then outcome, score, detail, ms |
+| `test_unlock` | – | real `FaceModality` with the configured timeout; frame events, then `outcome`, `score`, `detail`, `ms`, `matched` |
 | `cancel` | – | cancels a running test; always accepted |
-| `set_service` | `service`, `enabled` | display-manager services only; enabling needs rule `lockscreen_only` and a usable enrollment |
+| `set_service` | `service`, `enabled` | display-manager services only; enabling needs rule `lockscreen_only`, face unlock on and a usable enrollment; disabling needs nothing else. Answers `enabled`, `changed` |
 
 Unknown commands, and missing, extra or wrongly typed arguments, are errors.
 
 ### Helper — `admin/helper.py`
 - Needs euid 0 and `PKEXEC_UID`; the uid must exist and not be 0. No other user, path or environment input is accepted:
   config is `DEFAULT_PATH`, root-owned. Sets a fixed `PATH`, umask 077 and drops `BIOAUTH_CONFIG`.
-- Refuses to start with `polkit-1 = "allow"`. If the config is missing or invalid it still runs, but only `status`,
-  `remove_samples`, `cancel` and disabling a service work (PAM cannot unlock with an invalid config either).
+- Refuses to start with any `polkit-1` rule in the config. `lockscreen_only` is refused too, because a program in the
+  user's session can set `LockedHint` itself. The config is re-read for each command. If it is missing or invalid the
+  helper still runs, but only `status`, `cancel` and disabling a service work (PAM cannot unlock with an invalid config
+  either).
 - The main thread reads stdin with a 5 minute idle limit; a running test counts as activity. `test_unlock` runs in a
   worker thread; other commands meanwhile answer "busy". End of input cancels the test and exits.
+- A test that has not stopped 3 s after being cancelled, or 10 s past its timeout, is answered "the camera did not
+  respond" and the process is killed with `os._exit`, which frees the camera. A window that stops reading for 10 s also
+  ends the session; preview frames are dropped while the pipe is full.
+- The protocol uses a private copy of stdout; fd 1 points at stderr, so stray prints cannot corrupt it. The window must
+  drain stderr.
 - Frame events: the frame as a JPEG at most 320 px wide (base64), at most 10 per second, face boxes in the scaled
   coordinates, score and gate. They use a separate `FaceModality.on_view` hook; `on_frame` stays numbers only.
+  Data: `{"jpeg", "w", "h", "boxes": [[x, y, w, h, score]], "gate", "score", "liveness"}`.
 - Each change is logged to syslog (`gui-helper user=… action=… result=…`), never vectors, frames or config values.
 - polkit action `org.bioauth.gui-helper`: `allow_any` and `allow_inactive` = `no`, `allow_active` = `auth_admin`, bound to
   the venv's `bioauth` path and first argument `gui-helper`.

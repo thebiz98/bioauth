@@ -149,7 +149,7 @@ detector, embedder, liveness checker, template storage and modality. Everything 
 - **Protected actions** (save config, save or remove samples, enrollment status, Test unlock, enable/disable) go to the
   helper. polkit asks for an administrator password once per helper process. The helper takes the user only from
   `PKEXEC_UID`, refuses root, checks every request itself and exits when the window closes or after 5 idle minutes.
-- The helper refuses to start if the config has `polkit-1 = "allow"`: a face could then approve changes to face unlock.
+- The helper refuses to start if the config has any `polkit-1` rule: a face could then approve changes to face unlock.
 - **Editable settings** are tuning values with safe lower limits. Settings that decide *who and what* can unlock (model
   files, component types, store root, liveness on/off, policy rules) are shown read-only; change them in the file.
 - **Camera view:** a green box follows the detected face, with the detector's confidence and a hint. With several faces
